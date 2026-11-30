@@ -3498,6 +3498,41 @@ fn arrow_group_warning(df: &polars::prelude::DataFrame) -> Option<String> {
         })
 }
 
+/// Score columns in the order Studio's single per-annotation score is taken
+/// from on upload.
+#[cfg(feature = "polars")]
+const UPLOAD_SCORE_ORDER: [&str; 4] = ["mask_score", "polygon_score", "box3d_score", "box2d_score"];
+
+/// Returns a warning naming how many annotations hold different values in two
+/// or more geometry scores, or `None` when there are none.
+#[cfg(feature = "polars")]
+fn score_collapse_warning(samples: &[edgefirst_client::Sample]) -> Option<String> {
+    let rows = samples
+        .iter()
+        .flat_map(|s| &s.annotations)
+        .filter(|a| {
+            let mut values = [
+                a.mask_score(),
+                a.polygon_score(),
+                a.box3d_score(),
+                a.box2d_score(),
+            ]
+            .into_iter()
+            .flatten();
+            values
+                .next()
+                .is_some_and(|first| values.any(|value| value != first))
+        })
+        .count();
+    (rows > 0).then(|| {
+        format!(
+            "⚠ {rows} annotations carry different scores on more than one geometry; Studio stores one \
+             score per annotation, so each uploads the score of its first geometry in the order {}",
+            UPLOAD_SCORE_ORDER.join(", ")
+        )
+    })
+}
+
 /// Number of uploaded images and distinct sequences assigned to one `--group`
 /// target.
 #[cfg(feature = "polars")]
@@ -3859,9 +3894,7 @@ async fn handle_upload_dataset(
     #[cfg(feature = "profiling")]
     drop(_prep_span);
 
-    // Studio's samples.populate2 stores label, label_index, object_reference,
-    // box2d, box3d and polygon; list which optional columns in this file
-    // will not survive the upload.
+    // Lists the optional columns in this file that Studio does not store.
     if let Some(arrow_path) = &annotations {
         let (df, _) = edgefirst_client::format::read_dataset_dataframe(arrow_path)?;
         if !groups.is_empty()
@@ -3869,15 +3902,7 @@ async fn handle_upload_dataset(
         {
             println!("{warning}");
         }
-        const NOT_PERSISTED: [&str; 7] = [
-            "truncation",
-            "occlusion",
-            "category_frequency",
-            "box2d_score",
-            "box3d_score",
-            "polygon_score",
-            "mask_score",
-        ];
+        const NOT_PERSISTED: [&str; 3] = ["truncation", "occlusion", "category_frequency"];
         let present: Vec<&str> = NOT_PERSISTED
             .iter()
             .copied()
@@ -3899,6 +3924,9 @@ async fn handle_upload_dataset(
     }
     for warning in edgefirst_client::masks_to_polygons(&mut samples).warnings() {
         println!("⚠ {warning}");
+    }
+    if let Some(warning) = score_collapse_warning(&samples) {
+        println!("{warning}");
     }
 
     if samples.is_empty() {
@@ -8863,6 +8891,54 @@ mod tests {
             assert!(samples[0].group.is_none());
             assert_eq!(samples[0].annotations.len(), 2);
             assert!(samples[0].annotations.iter().all(|a| a.group().is_none()));
+        }
+
+        #[test]
+        fn score_collapse_warning_counts_uploaded_annotations_with_differing_scores() {
+            use edgefirst_client::{Annotation, Box2d, Box3d, MaskData, Polygon, Sample};
+
+            let annotation = |box2d: Option<f32>, box3d: Option<f32>, polygon: Option<f32>| {
+                let mut a = Annotation::new();
+                a.set_box2d(Some(Box2d::new(0.1, 0.1, 0.2, 0.2)));
+                a.set_box2d_score(box2d);
+                a.set_box3d(Some(Box3d::new(0.0, 0.0, 0.0, 1.0, 1.0, 1.0)));
+                a.set_box3d_score(box3d);
+                a.set_polygon(Some(Polygon::new(vec![vec![
+                    (0.1, 0.1),
+                    (0.3, 0.1),
+                    (0.3, 0.3),
+                ]])));
+                a.set_polygon_score(polygon);
+                a
+            };
+            let samples_of = |annotations: Vec<Annotation>| {
+                let mut sample = Sample::new();
+                sample.annotations = annotations;
+                vec![sample]
+            };
+
+            let differing = samples_of(vec![
+                annotation(Some(0.9), Some(0.9), None),
+                annotation(Some(0.5), Some(0.7), None),
+                annotation(None, Some(0.3), None),
+                annotation(Some(0.4), None, Some(0.6)),
+            ]);
+            let warning = score_collapse_warning(&differing).expect("warning");
+            assert!(warning.starts_with("⚠ 2 annotations"), "{warning}");
+
+            let agreeing = samples_of(vec![
+                annotation(Some(0.9), Some(0.9), None),
+                annotation(None, Some(0.3), None),
+            ]);
+            assert_eq!(score_collapse_warning(&agreeing), None);
+
+            let mut masked = annotation(Some(0.25), None, None);
+            masked.set_mask(Some(MaskData::encode(&[0, 1, 1, 0], 2, 2, 1).unwrap()));
+            masked.set_mask_score(Some(0.75));
+            let mut masked = samples_of(vec![masked]);
+            assert!(score_collapse_warning(&masked).is_some());
+            edgefirst_client::masks_to_polygons(&mut masked);
+            assert_eq!(score_collapse_warning(&masked), None);
         }
 
         #[test]
