@@ -2386,6 +2386,7 @@ struct SampleMetadata {
     height: Option<u32>,
     location: Option<edgefirst_client::Location>,
     degradation: Option<String>,
+    date: Option<chrono::DateTime<chrono::Utc>>,
     annotations: Vec<edgefirst_client::Annotation>,
 }
 
@@ -2409,6 +2410,42 @@ fn parse_annotations_from_arrow(
 /// Reads the samples of an Arrow annotation file for upload. When
 /// `read_groups` is false the `group` column is neither read nor checked and
 /// every sample is ungrouped.
+/// Returns the `timestamp` column of `df` as nanoseconds since the Unix epoch,
+/// or `None` when the column is absent.
+///
+/// Accepts `Datetime` in any unit and time zone, a `Datetime` without a time
+/// zone read as UTC, and `Int64` nanoseconds since the Unix epoch.
+///
+/// # Errors
+///
+/// Returns [`Error::InvalidParameters`] when the column has any other type.
+fn timestamp_nanos(
+    df: &polars::prelude::DataFrame,
+) -> Result<Option<polars::prelude::Int64Chunked>, Error> {
+    use polars::prelude::*;
+
+    let Ok(column) = df.column("timestamp") else {
+        return Ok(None);
+    };
+    let nanos = match column.dtype() {
+        DataType::Datetime(unit, _) => {
+            let physical = column.datetime()?.physical().clone();
+            match unit {
+                TimeUnit::Nanoseconds => physical,
+                TimeUnit::Microseconds => physical * 1_000,
+                TimeUnit::Milliseconds => physical * 1_000_000,
+            }
+        }
+        DataType::Int64 => column.i64()?.clone(),
+        other => {
+            return Err(Error::InvalidParameters(format!(
+                "timestamp column has type {other}; expected Datetime or Int64 nanoseconds"
+            )));
+        }
+    };
+    Ok(Some(nanos))
+}
+
 fn parse_arrow_samples(
     annotations: &Option<PathBuf>,
     images_path: &Path,
@@ -2469,6 +2506,7 @@ fn parse_arrow_samples(
             .column("mask")
             .ok()
             .and_then(|c| c.binary().ok().cloned());
+        let timestamp_ns = timestamp_nanos(&df)?;
 
         // Process each row in the DataFrame
         for idx in 0..total_rows {
@@ -2554,6 +2592,11 @@ fn parse_arrow_samples(
                 .filter(|s| !s.is_empty())
                 .map(|s| s.to_string());
 
+            let sample_date = timestamp_ns
+                .as_ref()
+                .and_then(|ns| ns.get(idx))
+                .map(chrono::DateTime::from_timestamp_nanos);
+
             // Get or create entry for this sample, validating group consistency
             let entry = match samples_map.entry(sample_name.clone()) {
                 std::collections::hash_map::Entry::Occupied(e) => {
@@ -2576,6 +2619,7 @@ fn parse_arrow_samples(
                     height: sample_height,
                     location: sample_location,
                     degradation: sample_degradation,
+                    date: sample_date,
                     annotations: Vec::new(),
                 }),
             };
@@ -2805,6 +2849,7 @@ fn resolve_samples_sequential(
             height: metadata.height,
             location: metadata.location,
             degradation: metadata.degradation,
+            date: metadata.date,
             files,
             annotations,
             ..Default::default()
@@ -2991,6 +3036,7 @@ fn process_zip_entry(
         height: entry.metadata.height,
         location: entry.metadata.location,
         degradation: entry.metadata.degradation,
+        date: entry.metadata.date,
         files,
         annotations,
         ..Default::default()
@@ -9037,6 +9083,9 @@ mod tests {
                 image_name: Some("img.jpg".into()),
                 width: Some(100),
                 height: Some(100),
+                date: Some(chrono::DateTime::from_timestamp_nanos(
+                    1_785_637_518_051_835_416,
+                )),
                 annotations: vec![ann],
                 ..Default::default()
             };
@@ -9053,6 +9102,10 @@ mod tests {
             assert_eq!(parsed.ignore(), Some(true));
             assert_eq!(parsed.exclude(), Some(true));
             assert_eq!(parsed.box2d_score(), Some(0.5));
+            assert_eq!(
+                serde_json::to_value(&samples[0]).unwrap()["date"],
+                "2026-08-02T02:25:18.051835416Z"
+            );
 
             // Legacy 2026.04 file: iscrowd only, as UInt32.
             let legacy = temp.path().join("legacy.arrow");
@@ -9064,6 +9117,70 @@ mod tests {
             edgefirst_client::coco::write_dataset(&mut ldf, &legacy, Default::default()).unwrap();
             let samples = parse_annotations_from_arrow(&Some(legacy), &images, true, &pb).unwrap();
             assert_eq!(samples[0].annotations[0].ignore(), Some(true));
+        }
+
+        #[test]
+        fn parse_annotations_from_arrow_reads_timestamp_in_any_unit_or_zone() {
+            use edgefirst_client::{Sample, samples_dataframe};
+
+            const NS: i64 = 1_785_637_518_051_835_416;
+            let temp = tempfile::TempDir::new().unwrap();
+            let images = temp.path().join("images");
+            std::fs::create_dir_all(&images).unwrap();
+            std::fs::write(images.join("img.jpg"), b"\xFF\xD8\xFF\xD9").unwrap();
+            let sample = Sample {
+                image_name: Some("img.jpg".into()),
+                date: Some(chrono::DateTime::from_timestamp_nanos(NS)),
+                ..Default::default()
+            };
+            let df = samples_dataframe(&[sample]).unwrap();
+            let pb = indicatif::ProgressBar::hidden();
+
+            let micros = NS / 1_000;
+            let chicago = TimeZone::opt_try_new(Some("America/Chicago")).unwrap();
+            let cases: [(&str, Series, i64); 4] = [
+                (
+                    "ns-utc",
+                    Series::new("timestamp".into(), [NS])
+                        .into_datetime(TimeUnit::Nanoseconds, Some(TimeZone::UTC)),
+                    NS,
+                ),
+                (
+                    "us-chicago",
+                    Series::new("timestamp".into(), [micros])
+                        .into_datetime(TimeUnit::Microseconds, chicago),
+                    micros * 1_000,
+                ),
+                (
+                    "ms-naive",
+                    Series::new("timestamp".into(), [NS / 1_000_000])
+                        .into_datetime(TimeUnit::Milliseconds, None),
+                    NS / 1_000_000 * 1_000_000,
+                ),
+                ("int64-ns", Series::new("timestamp".into(), [NS]), NS),
+            ];
+            for (case, column, expected) in cases {
+                let mut cdf = df.clone();
+                cdf.with_column(column.into()).unwrap();
+                let arrow = temp.path().join(format!("{case}.arrow"));
+                edgefirst_client::coco::write_dataset(&mut cdf, &arrow, Default::default())
+                    .unwrap();
+                let samples =
+                    parse_annotations_from_arrow(&Some(arrow), &images, true, &pb).unwrap();
+                assert_eq!(
+                    samples[0].date.and_then(|d| d.timestamp_nanos_opt()),
+                    Some(expected),
+                    "{case}"
+                );
+            }
+
+            let mut bad = df.clone();
+            bad.with_column(Series::new("timestamp".into(), ["2026-08-02"]).into())
+                .unwrap();
+            let arrow = temp.path().join("bad.arrow");
+            edgefirst_client::coco::write_dataset(&mut bad, &arrow, Default::default()).unwrap();
+            let err = parse_annotations_from_arrow(&Some(arrow), &images, true, &pb).unwrap_err();
+            assert!(err.to_string().contains("timestamp"), "{err}");
         }
 
         #[test]

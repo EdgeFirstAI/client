@@ -458,6 +458,7 @@ Both formats share the same logical schema. Arrow IPC is optimized for local per
     ('size', Array(UInt32, shape=(2,))),  # [width, height] - image dimensions
     ('location', Array(Float32, shape=(2,))),  # [lat, lon]
     ('pose', Array(Float32, shape=(3,))),  # [roll, pitch, yaw], signed degrees
+    ('timestamp', Datetime(time_unit='ns', time_zone='UTC')),  # OPTIONAL - capture time
     ('degradation', String),
     ('neg_label_indices', List(UInt32)),  # OPTIONAL - label_index values verified absent (LVIS)
     ('not_exhaustive_label_indices', List(UInt32)),  # OPTIONAL - label_index values with incomplete annotation (LVIS)
@@ -1489,6 +1490,18 @@ The JSON representation uses named fields `{roll, pitch, yaw}` in the `sensors.i
 ```
 
 **Rust type**: `Option<Location>` with `imu: Option<ImuData>`
+
+#### timestamp
+
+**Type**: `Datetime(time_unit='ns', time_zone='UTC')` (nullable); Arrow `Timestamp(Nanosecond, "UTC")`, Parquet `TIMESTAMP(NANOS, isAdjustedToUTC=true)`
+
+The time the image was captured, with nanosecond resolution. A sample-level field, repeated on every annotation row of the sample. Written by client v2.22.0 and later.
+
+**Time zone**: the time zone belongs to the column, not to each row. A file declares one zone for every timestamp in the column, and a row cannot record the UTC offset that was in effect when it was captured. Each value is still an exact instant; the zone only changes how it is displayed. A system whose local time zone can change while it records, such as a vehicle crossing time zones or a device that follows daylight saving time, should record every timestamp in a fixed zone, preferably UTC, and convert to local time only for display. A column without a time zone is read as UTC, so local wall-clock times written without a zone are misread. `samples_dataframe` always writes UTC.
+
+**Reading**: `upload-dataset` also accepts a `Datetime` column in microseconds or milliseconds, a `Datetime` with any time zone (the stored instant is used), a `Datetime` without a time zone (read as UTC), and `Int64` nanoseconds since the Unix epoch. Any other type is an error.
+
+**Studio compatibility**: `upload-dataset` and `populate_samples` send it as the sample's `date`. Without it, Studio uses the upload time.
 
 #### degradation
 
