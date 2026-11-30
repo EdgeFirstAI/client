@@ -3498,6 +3498,43 @@ fn arrow_group_warning(df: &polars::prelude::DataFrame) -> Option<String> {
         })
 }
 
+/// Score columns in the order Studio's single per-annotation score is taken
+/// from on upload.
+#[cfg(feature = "polars")]
+const UPLOAD_SCORE_ORDER: [&str; 4] = ["mask_score", "polygon_score", "box3d_score", "box2d_score"];
+
+/// Returns a warning naming how many annotation rows hold different non-null
+/// values in two or more score columns, or `None` when there are none.
+#[cfg(feature = "polars")]
+fn score_collapse_warning(df: &polars::prelude::DataFrame) -> Option<String> {
+    use polars::prelude::*;
+
+    let columns: Vec<Column> = UPLOAD_SCORE_ORDER
+        .iter()
+        .filter_map(|name| df.column(name).ok())
+        .filter_map(|c| c.cast(&DataType::Float64).ok())
+        .collect();
+    if columns.len() < 2 {
+        return None;
+    }
+    let scores: Vec<&Float64Chunked> = columns.iter().filter_map(|c| c.f64().ok()).collect();
+    let rows = (0..df.height())
+        .filter(|&idx| {
+            let mut values = scores.iter().filter_map(|c| c.get(idx));
+            values
+                .next()
+                .is_some_and(|first| values.any(|value| value != first))
+        })
+        .count();
+    (rows > 0).then(|| {
+        format!(
+            "⚠ {rows} annotations carry different scores on more than one geometry; Studio stores one \
+             score per annotation, so each uploads the score of its first geometry in the order {}",
+            UPLOAD_SCORE_ORDER.join(", ")
+        )
+    })
+}
+
 /// Number of uploaded images and distinct sequences assigned to one `--group`
 /// target.
 #[cfg(feature = "polars")]
@@ -3859,9 +3896,7 @@ async fn handle_upload_dataset(
     #[cfg(feature = "profiling")]
     drop(_prep_span);
 
-    // Studio's samples.populate2 stores label, label_index, object_reference,
-    // box2d, box3d and polygon; list which optional columns in this file
-    // will not survive the upload.
+    // Lists the optional columns in this file that Studio does not store.
     if let Some(arrow_path) = &annotations {
         let (df, _) = edgefirst_client::format::read_dataset_dataframe(arrow_path)?;
         if !groups.is_empty()
@@ -3869,15 +3904,10 @@ async fn handle_upload_dataset(
         {
             println!("{warning}");
         }
-        const NOT_PERSISTED: [&str; 7] = [
-            "truncation",
-            "occlusion",
-            "category_frequency",
-            "box2d_score",
-            "box3d_score",
-            "polygon_score",
-            "mask_score",
-        ];
+        if let Some(warning) = score_collapse_warning(&df) {
+            println!("{warning}");
+        }
+        const NOT_PERSISTED: [&str; 3] = ["truncation", "occlusion", "category_frequency"];
         let present: Vec<&str> = NOT_PERSISTED
             .iter()
             .copied()
@@ -8863,6 +8893,32 @@ mod tests {
             assert!(samples[0].group.is_none());
             assert_eq!(samples[0].annotations.len(), 2);
             assert!(samples[0].annotations.iter().all(|a| a.group().is_none()));
+        }
+
+        #[test]
+        fn score_collapse_warning_counts_rows_with_differing_scores() {
+            let scores = |name: &str, values: &[Option<f32>]| {
+                Series::new(name.into(), values.to_vec()).into_column()
+            };
+            let df = DataFrame::new_infer_height(vec![
+                scores("box2d_score", &[Some(0.9), Some(0.5), None, Some(0.4)]),
+                scores("box3d_score", &[Some(0.9), Some(0.7), Some(0.3), None]),
+                scores("polygon_score", &[None, None, None, Some(0.6)]),
+            ])
+            .unwrap();
+            let warning = score_collapse_warning(&df).expect("warning");
+            assert!(warning.starts_with("⚠ 2 annotations"), "{warning}");
+
+            let agreeing = DataFrame::new_infer_height(vec![
+                scores("box2d_score", &[Some(0.9), None]),
+                scores("box3d_score", &[Some(0.9), Some(0.3)]),
+            ])
+            .unwrap();
+            assert_eq!(score_collapse_warning(&agreeing), None);
+
+            let single =
+                DataFrame::new_infer_height(vec![scores("box2d_score", &[Some(0.9)])]).unwrap();
+            assert_eq!(score_collapse_warning(&single), None);
         }
 
         #[test]
