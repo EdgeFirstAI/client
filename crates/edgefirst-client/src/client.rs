@@ -5511,14 +5511,29 @@ impl Client {
     /// * `project_id` - Target project ID
     /// * `snapshot_id` - Snapshot ID to restore
     /// * `topics` - MCAP topics to include (empty = all topics)
-    /// * `autolabel` - Object labels for AGTG (empty = no auto-annotation)
+    /// * `preferred_topic` - Optional main MCAP topic that drives the output:
+    ///   one sample is written per kept message on it. When `None`, the server
+    ///   picks the H.264 topic, then the JPEG topic, then the topic with the
+    ///   most messages. Fails with `PreferredTopicNotFound` if the topic is
+    ///   not in the MCAP.
+    /// * `fps` - Optional MCAP import FPS. When `None`, the FPS recorded in the
+    ///   MCAP is used.
+    /// * `autolabel` - COCO labels for AGTG (empty = no COCO auto-annotation)
+    /// * `train_session_id` - Optional training session whose model
+    ///   auto-annotates the import; used only together with `artifact`, and
+    ///   takes precedence over `autolabel`
+    /// * `artifact` - Optional ONNX artifact name of `train_session_id`
     /// * `autodepth` - Generate depthmaps (Maivin/Raivin only)
-    /// * `dataset_name` - Optional custom dataset name
-    /// * `dataset_description` - Optional dataset description
+    /// * `dataset_id` - Optional existing destination dataset to import into
+    ///   instead of creating a new one
+    /// * `annotation_set_id` - Optional existing annotation set to import
+    ///   into; the server creates one when not provided
+    /// * `dataset_name` - Optional custom name for a new dataset
+    /// * `dataset_description` - Optional new dataset description
     ///
     /// # Returns
     ///
-    /// Returns a `SnapshotRestoreResult` with the new dataset ID and status.
+    /// Returns a `SnapshotRestoreResult` with the dataset ID and status.
     ///
     /// # Errors
     ///
@@ -5542,8 +5557,14 @@ impl Client {
     ///         project_id,
     ///         snapshot_id,
     ///         &[],                                        // All topics
+    ///         None,                                       // Auto-select main topic
+    ///         None,                                       // Recorded FPS
     ///         &["person".to_string(), "car".to_string()], // AGTG labels
+    ///         None,                                       // No custom model
+    ///         None,                                       // No model artifact
     ///         true,                                       // Auto-depth
+    ///         None,                                       // New dataset
+    ///         None,                                       // New annotation set
     ///         Some("Highway Dataset"),
     ///         Some("Collected on I-95"),
     ///     )
@@ -5565,19 +5586,30 @@ impl Client {
         project_id: ProjectID,
         snapshot_id: SnapshotID,
         topics: &[String],
+        preferred_topic: Option<&str>,
+        fps: Option<u64>,
         autolabel: &[String],
+        train_session_id: Option<TrainingSessionID>,
+        artifact: Option<&str>,
         autodepth: bool,
+        dataset_id: Option<DatasetID>,
+        annotation_set_id: Option<AnnotationSetID>,
         dataset_name: Option<&str>,
         dataset_description: Option<&str>,
     ) -> Result<SnapshotRestoreResult, Error> {
         let params = SnapshotRestore {
             project_id,
             snapshot_id,
-            fps: 1,
+            fps,
             autodepth,
-            agtg_pipeline: !autolabel.is_empty(),
+            agtg_pipeline: !autolabel.is_empty() || train_session_id.is_some(),
             autolabel: autolabel.to_vec(),
+            train_session_id,
+            artifact: artifact.map(|s| s.to_owned()),
             topics: topics.to_vec(),
+            preferred_topic: preferred_topic.map(|s| s.to_owned()),
+            dataset_id,
+            annotation_set_id,
             dataset_name: dataset_name.map(|s| s.to_owned()),
             dataset_description: dataset_description.map(|s| s.to_owned()),
         };

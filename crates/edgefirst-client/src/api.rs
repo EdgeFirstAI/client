@@ -1003,14 +1003,25 @@ impl Snapshot {
 pub struct SnapshotRestore {
     pub project_id: ProjectID,
     pub snapshot_id: SnapshotID,
-    pub fps: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fps: Option<u64>,
     #[serde(rename = "enabled_topics", skip_serializing_if = "Vec::is_empty")]
     pub topics: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preferred_topic: Option<String>,
     #[serde(rename = "label_names", skip_serializing_if = "Vec::is_empty")]
     pub autolabel: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub train_session_id: Option<TrainingSessionID>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub artifact: Option<String>,
     #[serde(rename = "depth_gen")]
     pub autodepth: bool,
     pub agtg_pipeline: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dataset_id: Option<DatasetID>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub annotation_set_id: Option<AnnotationSetID>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dataset_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -5069,9 +5069,15 @@ class Snapshot:
     def restore(
         self,
         project_id: Union[ProjectID, str],
-        topics: List[str],
-        autolabel: List[str],
-        autodepth: bool,
+        topics: List[str] = [],
+        preferred_topic: Optional[str] = None,
+        fps: Optional[int] = 1,
+        autolabel: List[str] = [],
+        train_session_id: Optional[TrainingSessionUID] = None,
+        model_artifact: Optional[str] = None,
+        autodepth: bool = False,
+        dataset_id: Optional[DatasetUID] = None,
+        annotation_set_id: Optional[AnnotationSetUID] = None,
         dataset_name: Optional[str] = None,
         dataset_description: Optional[str] = None,
     ) -> SnapshotRestoreResult:
@@ -5084,10 +5090,23 @@ class Snapshot:
         Args:
             project_id: The project ID to restore into
                 (ProjectID or string like ``"proj-xxx"``).
-            topics: List of MCAP topics to include in the restored dataset.
+            topics: List of MCAP topics to include in the restored dataset
+                (empty = all topics).
+            preferred_topic: Optional MCAP topic to use as the main image
+                topic (auto-selected when not provided).
+            fps: MCAP FPS to import. Defaults to 1; pass ``None`` to use the
+                FPS recorded in the MCAP.
             autolabel: List of autolabel pipeline names to run.
                 Pass an empty list to skip autolabeling.
+            train_session_id: Optional training session whose model
+                auto-annotates the import. Requires ``model_artifact`` and
+                takes precedence over ``autolabel``.
+            model_artifact: ONNX artifact name of ``train_session_id``.
             autodepth: Whether to run the autodepth pipeline.
+            dataset_id: Optional existing dataset to import into instead of
+                creating a new one.
+            annotation_set_id: Optional existing annotation set to import
+                into; the server creates one when not provided.
             dataset_name: Optional name for the created dataset.
             dataset_description: Optional description for the created dataset.
 
@@ -8065,9 +8084,15 @@ class Client:
         self,
         project_id: ProjectUID,
         snapshot_id: SnapshotUID,
-        topics: List[str],
-        autolabel: List[str],
-        autodepth: bool,
+        topics: List[str] = [],
+        preferred_topic: Optional[str] = None,
+        fps: Optional[int] = 1,
+        autolabel: List[str] = [],
+        train_session_id: Optional[TrainingSessionUID] = None,
+        model_artifact: Optional[str] = None,
+        autodepth: bool = False,
+        dataset_id: Optional[DatasetUID] = None,
+        annotation_set_id: Optional[AnnotationSetUID] = None,
         dataset_name: Optional[str] = None,
         dataset_description: Optional[str] = None,
     ) -> "SnapshotRestoreResult":
@@ -8086,11 +8111,24 @@ class Client:
             project_id (ProjectUID): Target project ID.
             snapshot_id (SnapshotUID): Snapshot ID to restore.
             topics (List[str]): MCAP topics to include (empty = all topics).
-            autolabel (List[str]): Object labels for AGTG (empty = no
+            preferred_topic (Optional[str]): MCAP topic to use as the main
+                image topic (auto-selected when not provided).
+            fps (Optional[int]): MCAP FPS to import. Defaults to 1; ``None``
+                uses the FPS recorded in the MCAP.
+            autolabel (List[str]): Set COCO Object labels for AGTG (empty = no
                                   auto-annotation).
+            train_session_id (Optional[TrainingSessionUID]): Training session
+                whose model auto-annotates the import. Requires
+                ``model_artifact`` and takes precedence over ``autolabel``.
+            model_artifact (Optional[str]): ONNX artifact name of
+                ``train_session_id``.
             autodepth (bool): Generate depthmaps (Maivin/Raivin only).
-            dataset_name (Optional[str]): Optional custom dataset name.
-            dataset_description (Optional[str]): Optional dataset description.
+            dataset_id (Optional[DatasetUID]): Existing dataset to import
+                into instead of creating a new one.
+            annotation_set_id (Optional[AnnotationSetUID]): Existing
+                annotation set to import into.
+            dataset_name (Optional[str]): Optional custom name for a new dataset.
+            dataset_description (Optional[str]): Optional new dataset description.
 
         Returns:
             SnapshotRestoreResult: Result with the new dataset ID and status.
@@ -8103,11 +8141,10 @@ class Client:
             >>> result = client.restore_snapshot(
             ...     "p-1",
             ...     "ss-abc123",
-            ...     [],  # All topics
-            ...     ["person", "car"],  # AGTG labels
-            ...     True,  # Auto-depth
-            ...     "Highway Dataset",
-            ...     "Collected on I-95",
+            ...     autolabel=["person", "car"],  # AGTG labels
+            ...     autodepth=True,
+            ...     dataset_name="Highway Dataset",
+            ...     dataset_description="Collected on I-95",
             ... )
             >>> print(f"Restored to dataset: {result.dataset_id}")
         """

@@ -5,7 +5,7 @@ use clap::{ArgGroup, Parser, Subcommand};
 use edgefirst_client::{
     AnnotationSetID, AnnotationType, Client, Dataset, DatasetID, Error, FileType, GroupSummary,
     Parameter, Progress, SampleSelection, SchemaField, SnapshotID, SplitReport, SplitScope,
-    SplitTarget, StartTrainingRequest, TaskID, TrainingSession,
+    SplitTarget, StartTrainingRequest, TaskID, TrainingSession, TrainingSessionID,
 };
 use inquire::{Password, PasswordDisplayMode};
 use std::{
@@ -722,20 +722,42 @@ enum Command {
         #[clap(long, value_delimiter = ',')]
         topics: Vec<String>,
 
-        /// Object labels for AGTG auto-annotation (comma-separated, empty = no
-        /// AGTG)
+        /// Main MCAP topic that drives the output, one sample per message
+        /// (default: H.264, then JPEG, then the busiest topic)
+        #[clap(long)]
+        preferred_topic: Option<String>,
+
+        /// MCAP FPS to import (default: the FPS recorded in the MCAP)
+        #[clap(long)]
+        fps: Option<u64>,
+
+        /// COCO labels to auto-annotate (comma-separated); omit to import MCAP
+        /// detections, if any
         #[clap(long, value_delimiter = ',')]
         autolabel: Vec<String>,
+
+        /// Training session whose model auto-annotates the import (requires
+        /// --model-artifact)
+        #[clap(long, requires = "model_artifact", conflicts_with = "autolabel")]
+        train_session_id: Option<String>,
+
+        /// ONNX artifact of --train-session-id to deploy
+        #[clap(long, requires = "train_session_id")]
+        model_artifact: Option<String>,
 
         /// Generate depthmaps (Maivin/Raivin cameras only)
         #[clap(long)]
         autodepth: bool,
 
-        /// Custom dataset name
+        /// Existing destination dataset ID to import into
+        #[clap(long)]
+        dataset_id: Option<String>,
+
+        /// Custom name for a new dataset
         #[clap(long)]
         dataset_name: Option<String>,
 
-        /// Dataset description
+        /// New dataset description
         #[clap(long)]
         dataset_description: Option<String>,
 
@@ -5234,8 +5256,13 @@ struct RestoreSnapshotParams {
     project_id: String,
     snapshot_id: String,
     topics: Vec<String>,
+    preferred_topic: Option<String>,
+    fps: Option<u64>,
     autolabel: Vec<String>,
+    train_session_id: Option<String>,
+    model_artifact: Option<String>,
     autodepth: bool,
+    dataset_id: Option<String>,
     dataset_name: Option<String>,
     dataset_description: Option<String>,
     monitor: bool,
@@ -5246,13 +5273,38 @@ async fn handle_restore_snapshot(
     params: RestoreSnapshotParams,
 ) -> Result<(), Error> {
     let snapshot_id = SnapshotID::try_from(params.snapshot_id.as_str())?;
+    let dataset_id = params
+        .dataset_id
+        .as_deref()
+        .map(DatasetID::try_from)
+        .transpose()?;
+    // Without an annotation set the server creates one.
+    let annotation_set_id = match dataset_id {
+        Some(dataset_id) => client
+            .annotation_sets(dataset_id, None)
+            .await?
+            .first()
+            .map(|set| set.id()),
+        None => None,
+    };
+    let train_session_id = params
+        .train_session_id
+        .as_deref()
+        .map(TrainingSessionID::try_from)
+        .transpose()?;
     let result = client
         .restore_snapshot(
             params.project_id.try_into()?,
             snapshot_id,
             &params.topics,
+            params.preferred_topic.as_deref().filter(|t| !t.is_empty()),
+            params.fps,
             &params.autolabel,
+            train_session_id,
+            params.model_artifact.as_deref(),
             params.autodepth,
+            dataset_id,
+            annotation_set_id,
             params.dataset_name.as_deref(),
             params.dataset_description.as_deref(),
         )
@@ -7593,8 +7645,13 @@ async fn main() -> Result<(), Error> {
             project_id,
             snapshot_id,
             topics,
+            preferred_topic,
+            fps,
             autolabel,
+            train_session_id,
+            model_artifact,
             autodepth,
+            dataset_id,
             dataset_name,
             dataset_description,
             monitor,
@@ -7605,8 +7662,13 @@ async fn main() -> Result<(), Error> {
                     project_id,
                     snapshot_id,
                     topics,
+                    preferred_topic,
+                    fps,
                     autolabel,
+                    train_session_id,
+                    model_artifact,
                     autodepth,
+                    dataset_id,
                     dataset_name,
                     dataset_description,
                     monitor,
