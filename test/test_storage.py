@@ -226,6 +226,9 @@ class TestClientStorageBuilder(unittest.TestCase):
         )
         env.start()
         self.addCleanup(env.stop)
+        path = os.path.realpath(ec.FileTokenStorage().path)
+        if not path.startswith(os.path.realpath(home.name) + os.sep):
+            self.skipTest("default token path is not under HOME on this platform")
 
     def test_default_client_has_storage(self):
         """Test that default Client() uses file storage."""

@@ -3503,24 +3503,22 @@ fn arrow_group_warning(df: &polars::prelude::DataFrame) -> Option<String> {
 #[cfg(feature = "polars")]
 const UPLOAD_SCORE_ORDER: [&str; 4] = ["mask_score", "polygon_score", "box3d_score", "box2d_score"];
 
-/// Returns a warning naming how many annotation rows hold different non-null
-/// values in two or more score columns, or `None` when there are none.
+/// Returns a warning naming how many annotations hold different values in two
+/// or more geometry scores, or `None` when there are none.
 #[cfg(feature = "polars")]
-fn score_collapse_warning(df: &polars::prelude::DataFrame) -> Option<String> {
-    use polars::prelude::*;
-
-    let columns: Vec<Column> = UPLOAD_SCORE_ORDER
+fn score_collapse_warning(samples: &[edgefirst_client::Sample]) -> Option<String> {
+    let rows = samples
         .iter()
-        .filter_map(|name| df.column(name).ok())
-        .filter_map(|c| c.cast(&DataType::Float64).ok())
-        .collect();
-    if columns.len() < 2 {
-        return None;
-    }
-    let scores: Vec<&Float64Chunked> = columns.iter().filter_map(|c| c.f64().ok()).collect();
-    let rows = (0..df.height())
-        .filter(|&idx| {
-            let mut values = scores.iter().filter_map(|c| c.get(idx));
+        .flat_map(|s| &s.annotations)
+        .filter(|a| {
+            let mut values = [
+                a.mask_score(),
+                a.polygon_score(),
+                a.box3d_score(),
+                a.box2d_score(),
+            ]
+            .into_iter()
+            .flatten();
             values
                 .next()
                 .is_some_and(|first| values.any(|value| value != first))
@@ -3904,9 +3902,6 @@ async fn handle_upload_dataset(
         {
             println!("{warning}");
         }
-        if let Some(warning) = score_collapse_warning(&df) {
-            println!("{warning}");
-        }
         const NOT_PERSISTED: [&str; 3] = ["truncation", "occlusion", "category_frequency"];
         let present: Vec<&str> = NOT_PERSISTED
             .iter()
@@ -3929,6 +3924,9 @@ async fn handle_upload_dataset(
     }
     for warning in edgefirst_client::masks_to_polygons(&mut samples).warnings() {
         println!("⚠ {warning}");
+    }
+    if let Some(warning) = score_collapse_warning(&samples) {
+        println!("{warning}");
     }
 
     if samples.is_empty() {
@@ -8896,29 +8894,51 @@ mod tests {
         }
 
         #[test]
-        fn score_collapse_warning_counts_rows_with_differing_scores() {
-            let scores = |name: &str, values: &[Option<f32>]| {
-                Series::new(name.into(), values.to_vec()).into_column()
+        fn score_collapse_warning_counts_uploaded_annotations_with_differing_scores() {
+            use edgefirst_client::{Annotation, Box2d, Box3d, MaskData, Polygon, Sample};
+
+            let annotation = |box2d: Option<f32>, box3d: Option<f32>, polygon: Option<f32>| {
+                let mut a = Annotation::new();
+                a.set_box2d(Some(Box2d::new(0.1, 0.1, 0.2, 0.2)));
+                a.set_box2d_score(box2d);
+                a.set_box3d(Some(Box3d::new(0.0, 0.0, 0.0, 1.0, 1.0, 1.0)));
+                a.set_box3d_score(box3d);
+                a.set_polygon(Some(Polygon::new(vec![vec![
+                    (0.1, 0.1),
+                    (0.3, 0.1),
+                    (0.3, 0.3),
+                ]])));
+                a.set_polygon_score(polygon);
+                a
             };
-            let df = DataFrame::new_infer_height(vec![
-                scores("box2d_score", &[Some(0.9), Some(0.5), None, Some(0.4)]),
-                scores("box3d_score", &[Some(0.9), Some(0.7), Some(0.3), None]),
-                scores("polygon_score", &[None, None, None, Some(0.6)]),
-            ])
-            .unwrap();
-            let warning = score_collapse_warning(&df).expect("warning");
+            let samples_of = |annotations: Vec<Annotation>| {
+                let mut sample = Sample::new();
+                sample.annotations = annotations;
+                vec![sample]
+            };
+
+            let differing = samples_of(vec![
+                annotation(Some(0.9), Some(0.9), None),
+                annotation(Some(0.5), Some(0.7), None),
+                annotation(None, Some(0.3), None),
+                annotation(Some(0.4), None, Some(0.6)),
+            ]);
+            let warning = score_collapse_warning(&differing).expect("warning");
             assert!(warning.starts_with("⚠ 2 annotations"), "{warning}");
 
-            let agreeing = DataFrame::new_infer_height(vec![
-                scores("box2d_score", &[Some(0.9), None]),
-                scores("box3d_score", &[Some(0.9), Some(0.3)]),
-            ])
-            .unwrap();
+            let agreeing = samples_of(vec![
+                annotation(Some(0.9), Some(0.9), None),
+                annotation(None, Some(0.3), None),
+            ]);
             assert_eq!(score_collapse_warning(&agreeing), None);
 
-            let single =
-                DataFrame::new_infer_height(vec![scores("box2d_score", &[Some(0.9)])]).unwrap();
-            assert_eq!(score_collapse_warning(&single), None);
+            let mut masked = annotation(Some(0.25), None, None);
+            masked.set_mask(Some(MaskData::encode(&[0, 1, 1, 0], 2, 2, 1).unwrap()));
+            masked.set_mask_score(Some(0.75));
+            let mut masked = samples_of(vec![masked]);
+            assert!(score_collapse_warning(&masked).is_some());
+            edgefirst_client::masks_to_polygons(&mut masked);
+            assert_eq!(score_collapse_warning(&masked), None);
         }
 
         #[test]
