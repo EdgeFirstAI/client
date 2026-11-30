@@ -532,6 +532,8 @@ EdgeFirst Dataset Format.
 
 **Note:** Within a dataset, a sequence is identified by its name. Frames whose sequence name the dataset already has are added to that sequence, even when they come from a different recording, so uploading a second dataset into one that has sequences of the same names merges them. Rename the incoming sequences, for example with a prefix for their source, to keep them apart. Each image name must be unique within its sequence: duplicates within one upload fail it, and an image whose name the sequence already has is skipped with a warning.
 
+**Note:** Older EdgeFirst Studio servers do not store the `truncation`, `occlusion` and `tracking_id` columns; newer servers return them through `samples.list`. `upload-dataset` sends them either way and names the ones present in a warning. Studio does not store `category_frequency`, which is reported in a second warning. Keep the Arrow file as the source of truth for these columns.
+
 **Note:** Annotations flagged `ignore` or `exclude` are dropped before upload and reported once as `⚠ Skipping N annotations flagged ignore/exclude: Studio does not support these flags yet`, since EdgeFirst Studio does not store these flags yet.
 
 **Note:** EdgeFirst Studio stores segmentation only as polygons. Labelled 1-bit instance masks in the `mask` column (including offset tiles) are traced to polygons before upload and reported once as `⚠ N raster masks were converted to polygons for upload: ...`; the outlines approximate the masks. Unlabelled masks (semantic class-index maps) and masks of other bit depths are not uploaded and are reported in a second warning. The Arrow file keeps the original masks.
@@ -1547,7 +1549,7 @@ flag_cols = [c for c in ("ignore", "exclude") if c in df.columns]
 flagged = df.filter(pl.any_horizontal(flag_cols)) if flag_cols else df.clear()
 ```
 
-**Studio notes (first pass):** `upload-dataset` publishes the converted dataset. Labels are created with `label_index` 0–9 (`pedestrian` = 0), groups follow the split names, VID frames become Studio sequences and `object_id` is stored as `object_reference`, so track ids survive. Rows flagged `ignore`/`exclude` (from `--keep-ignored`) are not uploaded, and `truncation` and `occlusion` are not stored by Studio yet; keep the Arrow file as the source of truth. Version tag restore drops per-annotation attributes.
+**Studio notes (first pass):** `upload-dataset` publishes the converted dataset. Labels are created with `label_index` 0–9 (`pedestrian` = 0), groups follow the split names, VID frames become Studio sequences and `object_id` is stored as `object_reference`, so track ids survive. Rows flagged `ignore`/`exclude` (from `--keep-ignored`) are not uploaded. Older Studio servers do not store `truncation` and `occlusion` and drop per-annotation attributes on version tag restore; newer servers return them through `samples.list`. Keep the Arrow file as the source of truth.
 
 **Source fidelity:** boxes are converted exactly as written in the VisDrone text files. A few extend past the image edge (34 boxes across the six official splits) and a few have zero height (3 boxes); they are kept, not clipped or dropped, so evaluation against the official protocol stays exact. Filter them in Polars if a trainer rejects them.
 

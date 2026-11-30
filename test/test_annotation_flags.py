@@ -54,6 +54,17 @@ class TestAnnotationFlags(unittest.TestCase):
             sum(issubclass(w.category, DeprecationWarning) for w in caught), 2
         )
 
+    def test_tracking_id_property(self):
+        import edgefirst_client as ec
+
+        ann = ec.Annotation()
+        self.assertIsNone(ann.tracking_id)
+        ann.tracking_id = "track-7"
+        self.assertEqual(ann.tracking_id, "track-7")
+        self.assertIsNone(ann.object_id)
+        ann.tracking_id = None
+        self.assertIsNone(ann.tracking_id)
+
 
 if __name__ == "__main__":
     unittest.main()

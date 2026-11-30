@@ -2499,6 +2499,11 @@ fn parse_arrow_samples(
             .ok()
             .and_then(|c| c.cast(&DataType::String).ok());
         let category_frequency_str = category_frequency_col.as_ref().and_then(|c| c.str().ok());
+        let tracking_id_col = df
+            .column("tracking_id")
+            .ok()
+            .and_then(|c| c.cast(&DataType::String).ok());
+        let tracking_id_str = tracking_id_col.as_ref().and_then(|c| c.str().ok());
         let ignore_flags = edgefirst_client::format::ignore_flags(&df);
         let exclude_flags = edgefirst_client::format::flag_column(&df, "exclude");
         // Legacy files store `mask` as a polygon list; only PNG bytes are masks.
@@ -2677,11 +2682,14 @@ fn parse_arrow_samples(
                     annotation.set_object_id(Some(obj_id.clone()));
                 }
 
-                // Optional annotation columns (2026.04 and later). Studio
-                // does not persist all of them yet. The attribute and score
-                // columns are carried so the payload is complete once the
-                // server does. `ignore`/`exclude` are read so flagged rows
-                // can be dropped before upload.
+                annotation.set_tracking_id(
+                    tracking_id_str
+                        .and_then(|s| s.get(idx))
+                        .filter(|s| !s.is_empty())
+                        .map(String::from),
+                );
+
+                // Optional annotation columns (2026.04 and later).
                 // `truncation`/`occlusion` are UInt32 columns holding u8-range
                 // flags; anything wider is omitted rather than wrapped.
                 let u8_at = |col: &str| {
@@ -3498,6 +3506,42 @@ fn arrow_group_warning(df: &polars::prelude::DataFrame) -> Option<String> {
         })
 }
 
+/// Annotation columns that only newer Studio servers store.
+#[cfg(feature = "polars")]
+const SERVER_DEPENDENT_COLUMNS: [&str; 3] = ["truncation", "occlusion", "tracking_id"];
+
+/// Annotation columns that Studio does not store.
+#[cfg(feature = "polars")]
+const UNSTORED_COLUMNS: [&str; 1] = ["category_frequency"];
+
+/// Returns one warning per group of annotation columns in `df` that Studio
+/// may not store, naming the columns present.
+#[cfg(feature = "polars")]
+fn unstored_column_warnings(df: &polars::prelude::DataFrame) -> Vec<String> {
+    let present = |columns: &[&str]| {
+        columns
+            .iter()
+            .copied()
+            .filter(|c| df.column(c).is_ok())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut warnings = Vec::new();
+    let server_dependent = present(&SERVER_DEPENDENT_COLUMNS);
+    if !server_dependent.is_empty() {
+        warnings.push(format!(
+            "⚠ Older Studio servers do not store these annotation columns, and only newer servers return them through samples.list; keep the Arrow file as the source of truth: {server_dependent}"
+        ));
+    }
+    let unstored = present(&UNSTORED_COLUMNS);
+    if !unstored.is_empty() {
+        warnings.push(format!(
+            "⚠ Studio does not yet store these annotation columns; keep the Arrow file as the source of truth: {unstored}"
+        ));
+    }
+    warnings
+}
+
 /// Score columns in the order Studio's single per-annotation score is taken
 /// from on upload.
 #[cfg(feature = "polars")]
@@ -3894,7 +3938,6 @@ async fn handle_upload_dataset(
     #[cfg(feature = "profiling")]
     drop(_prep_span);
 
-    // Lists the optional columns in this file that Studio does not store.
     if let Some(arrow_path) = &annotations {
         let (df, _) = edgefirst_client::format::read_dataset_dataframe(arrow_path)?;
         if !groups.is_empty()
@@ -3902,17 +3945,8 @@ async fn handle_upload_dataset(
         {
             println!("{warning}");
         }
-        const NOT_PERSISTED: [&str; 3] = ["truncation", "occlusion", "category_frequency"];
-        let present: Vec<&str> = NOT_PERSISTED
-            .iter()
-            .copied()
-            .filter(|c| df.column(c).is_ok())
-            .collect();
-        if !present.is_empty() {
-            println!(
-                "⚠ Studio does not yet store these annotation columns; keep the Arrow file as the source of truth: {}",
-                present.join(", ")
-            );
+        for warning in unstored_column_warnings(&df) {
+            println!("{warning}");
         }
     }
 
@@ -9193,6 +9227,102 @@ mod tests {
             edgefirst_client::coco::write_dataset(&mut ldf, &legacy, Default::default()).unwrap();
             let samples = parse_annotations_from_arrow(&Some(legacy), &images, true, &pb).unwrap();
             assert_eq!(samples[0].annotations[0].ignore(), Some(true));
+        }
+
+        #[test]
+        fn parse_annotations_from_arrow_reads_tracking_id_column() {
+            use edgefirst_client::{Annotation, Box2d, Sample, samples_dataframe};
+
+            let temp = tempfile::TempDir::new().unwrap();
+            let images = temp.path().join("images");
+            std::fs::create_dir_all(&images).unwrap();
+            std::fs::write(images.join("img.jpg"), b"\xFF\xD8\xFF\xD9").unwrap();
+
+            let annotation = |label: &str, object_id: Option<&str>, tracking_id: Option<&str>| {
+                let mut ann = Annotation::new();
+                ann.set_name(Some("img".into()));
+                ann.set_label(Some(label.into()));
+                ann.set_box2d(Some(Box2d::new(0.1, 0.1, 0.2, 0.2)));
+                ann.set_object_id(object_id.map(String::from));
+                ann.set_tracking_id(tracking_id.map(String::from));
+                ann
+            };
+            let sample = |annotations| Sample {
+                image_name: Some("img.jpg".into()),
+                width: Some(100),
+                height: Some(100),
+                annotations,
+                ..Default::default()
+            };
+            let pb = indicatif::ProgressBar::hidden();
+
+            let mut df = samples_dataframe(&[sample(vec![
+                annotation("car", Some("obj-1"), Some("track-1")),
+                annotation("person", None, None),
+            ])])
+            .unwrap();
+            let arrow = temp.path().join("tracked.arrow");
+            edgefirst_client::coco::write_dataset(&mut df, &arrow, Default::default()).unwrap();
+            let samples = parse_annotations_from_arrow(&Some(arrow), &images, true, &pb).unwrap();
+            let parsed = &samples[0].annotations;
+            assert_eq!(parsed.len(), 2);
+            let car = parsed
+                .iter()
+                .find(|a| a.label().map(String::as_str) == Some("car"))
+                .unwrap();
+            assert_eq!(car.tracking_id().map(String::as_str), Some("track-1"));
+            assert_eq!(car.object_id().map(String::as_str), Some("obj-1"));
+            let person = parsed
+                .iter()
+                .find(|a| a.label().map(String::as_str) == Some("person"))
+                .unwrap();
+            assert_eq!(person.tracking_id(), None);
+            assert_eq!(person.object_id(), None);
+
+            let mut df =
+                samples_dataframe(&[sample(vec![annotation("car", Some("obj-1"), None)])]).unwrap();
+            assert!(df.column("tracking_id").is_err());
+            let arrow = temp.path().join("untracked.arrow");
+            edgefirst_client::coco::write_dataset(&mut df, &arrow, Default::default()).unwrap();
+            let samples = parse_annotations_from_arrow(&Some(arrow), &images, true, &pb).unwrap();
+            assert_eq!(samples[0].annotations[0].tracking_id(), None);
+            assert_eq!(
+                samples[0].annotations[0].object_id().map(String::as_str),
+                Some("obj-1")
+            );
+        }
+
+        #[test]
+        fn unstored_column_warnings_name_the_columns_present() {
+            let none = polars::df!("name" => ["a"]).unwrap();
+            assert!(unstored_column_warnings(&none).is_empty());
+
+            let attributes = polars::df!(
+                "name" => ["a"],
+                "occlusion" => [1u32],
+                "tracking_id" => ["t1"],
+            )
+            .unwrap();
+            assert_eq!(
+                unstored_column_warnings(&attributes),
+                [
+                    "⚠ Older Studio servers do not store these annotation columns, and only newer servers return them through samples.list; keep the Arrow file as the source of truth: occlusion, tracking_id"
+                ]
+            );
+
+            let all = polars::df!(
+                "name" => ["a"],
+                "truncation" => [0u32],
+                "category_frequency" => ["f"],
+            )
+            .unwrap();
+            assert_eq!(
+                unstored_column_warnings(&all),
+                [
+                    "⚠ Older Studio servers do not store these annotation columns, and only newer servers return them through samples.list; keep the Arrow file as the source of truth: truncation",
+                    "⚠ Studio does not yet store these annotation columns; keep the Arrow file as the source of truth: category_frequency",
+                ]
+            );
         }
 
         #[test]

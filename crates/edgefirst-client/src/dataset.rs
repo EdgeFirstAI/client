@@ -1673,9 +1673,12 @@ fn parse_polygon_value(value: &serde_json::Value) -> Vec<Vec<(f32, f32)>> {
 /// 1 = 1..50%, 2 = over 50%. KITTI `truncated`/`occluded` map to the same
 /// two fields. Absent for datasets without these flags.
 ///
-/// Serialized as a nested `attributes` object so the wire shape matches the
-/// `samples.populate2` contract requested in DE-2952.
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+/// Serialized as a nested `attributes` object.
+///
+/// Deserialization accepts any value. A value that is not an object reads as
+/// empty, a `truncation` or `occlusion` that is not an integer in 0..=255
+/// reads as `None`, and other keys are ignored.
+#[derive(Serialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct AnnotationAttributes {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub truncation: Option<u8>,
@@ -1686,6 +1689,29 @@ pub struct AnnotationAttributes {
 impl AnnotationAttributes {
     fn is_empty(&self) -> bool {
         self.truncation.is_none() && self.occlusion.is_none()
+    }
+
+    fn from_value(value: &serde_json::Value) -> Self {
+        let flag = |key: &str| {
+            value
+                .get(key)
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|v| u8::try_from(v).ok())
+        };
+        Self {
+            truncation: flag("truncation"),
+            occlusion: flag("occlusion"),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for AnnotationAttributes {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        Ok(Self::from_value(&value))
     }
 }
 
@@ -1707,6 +1733,8 @@ struct AnnotationRaw {
     group: Option<String>,
     #[serde(rename = "object_reference", alias = "object_id", default)]
     object_id: Option<String>,
+    #[serde(default)]
+    tracking_id: Option<String>,
     #[serde(default)]
     label_name: Option<String>,
     #[serde(default)]
@@ -1769,6 +1797,9 @@ pub struct Annotation {
         skip_serializing_if = "Option::is_none"
     )]
     object_id: Option<String>,
+    /// Track identifier. JSON field name: "tracking_id".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tracking_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     label_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1880,6 +1911,7 @@ impl<'de> serde::Deserialize<'de> for Annotation {
             frame_number: raw.frame_number,
             group: raw.group,
             object_id: raw.object_id.filter(|s| !s.is_empty()),
+            tracking_id: raw.tracking_id.filter(|s| !s.is_empty()),
             label_name: raw.label_name,
             label_index: raw.label_index,
             ignore: raw.ignore.or(raw.iscrowd),
@@ -1914,6 +1946,7 @@ impl Annotation {
             frame_number: None,
             group: None,
             object_id: None,
+            tracking_id: None,
             label_name: None,
             label_index: None,
             ignore: None,
@@ -1978,6 +2011,18 @@ impl Annotation {
 
     pub fn set_object_id(&mut self, object_id: Option<String>) {
         self.object_id = object_id;
+    }
+
+    /// Track identifier, sent and read as `tracking_id`. Independent of
+    /// [`object_id`](Self::object_id). `None` when the key is absent or empty
+    /// on read.
+    pub fn tracking_id(&self) -> Option<&String> {
+        self.tracking_id.as_ref()
+    }
+
+    /// Sets the track identifier. See [`tracking_id`](Self::tracking_id).
+    pub fn set_tracking_id(&mut self, tracking_id: Option<String>) {
+        self.tracking_id = tracking_id;
     }
 
     pub fn label(&self) -> Option<&String> {
@@ -2672,6 +2717,7 @@ fn convert_polygon_to_nested_series(polygon: &Polygon) -> Series {
 /// - `name`: Sample name (String) - ALWAYS PRESENT
 /// - `frame`: Frame number (`UInt32`)
 /// - `object_id`: Object tracking ID (`String`)
+/// - `tracking_id`: Track identifier (`String`)
 /// - `label`: Object label (`Categorical`)
 /// - `label_index`: Label index (`UInt64`)
 /// - `group`: Dataset group (`Categorical`)
@@ -2721,6 +2767,7 @@ pub fn samples_dataframe(samples: &[Sample]) -> Result<DataFrame, Error> {
     let mut names: Vec<String> = Vec::new();
     let mut frames: Vec<Option<u32>> = Vec::new();
     let mut objects: Vec<Option<String>> = Vec::new();
+    let mut tracking_ids: Vec<Option<String>> = Vec::new();
     let mut labels: Vec<Option<String>> = Vec::new();
     let mut label_indices: Vec<Option<u64>> = Vec::new();
     let mut groups: Vec<Option<String>> = Vec::new();
@@ -2804,6 +2851,7 @@ pub fn samples_dataframe(samples: &[Sample]) -> Result<DataFrame, Error> {
             names.push(name);
             frames.push(frame);
             objects.push(None);
+            tracking_ids.push(None);
             labels.push(None);
             label_indices.push(None);
             groups.push(sample.group.clone());
@@ -2844,6 +2892,7 @@ pub fn samples_dataframe(samples: &[Sample]) -> Result<DataFrame, Error> {
                 names.push(name);
                 frames.push(frame);
                 objects.push(ann.object_id().cloned());
+                tracking_ids.push(ann.tracking_id.clone());
                 labels.push(ann.label_name.clone());
                 label_indices.push(ann.label_index);
                 groups.push(sample.group.clone());
@@ -2869,6 +2918,7 @@ pub fn samples_dataframe(samples: &[Sample]) -> Result<DataFrame, Error> {
     let names_col: Column = Series::new("name".into(), names).into();
     let frames_col: Column = Series::new("frame".into(), frames).into();
     let objects_col: Column = Series::new("object_id".into(), objects).into();
+    let tracking_ids_col: Column = Series::new("tracking_id".into(), tracking_ids).into();
 
     // Column name: "label" (NOT "label_name")
     //
@@ -3039,6 +3089,7 @@ pub fn samples_dataframe(samples: &[Sample]) -> Result<DataFrame, Error> {
         names_col,
         frames_col,
         objects_col,
+        tracking_ids_col,
         labels_col,
         label_indices_col,
         groups_col,
@@ -6078,6 +6129,218 @@ mod versioning_deser_tests {
         let plain = Annotation::new();
         let json = serde_json::to_value(&plain).unwrap();
         assert!(json.get("attributes").is_none());
+    }
+
+    mod annotation_wire_fields {
+        use super::*;
+        use serde_json::json;
+
+        #[test]
+        fn attributes_that_are_not_an_object_read_as_absent() {
+            for attributes in [json!([1]), json!("x"), json!(3), json!(true), json!(null)] {
+                let ann: Annotation = serde_json::from_value(json!({
+                    "label_name": "car",
+                    "attributes": attributes,
+                    "box2d": {"x": 0.1, "y": 0.1, "w": 0.2, "h": 0.2},
+                }))
+                .unwrap_or_else(|e| panic!("attributes {attributes} failed: {e}"));
+                assert_eq!(ann.attributes(), None, "attributes {attributes}");
+                assert_eq!(ann.label().map(String::as_str), Some("car"));
+                assert!(ann.box2d().is_some());
+            }
+        }
+
+        #[test]
+        fn attribute_values_outside_u8_read_as_absent() {
+            for value in [
+                json!(-1),
+                json!(1.5),
+                json!("1"),
+                json!(256),
+                json!(null),
+                json!({"v": 1}),
+                json!([1]),
+            ] {
+                let ann: Annotation = serde_json::from_value(json!({
+                    "attributes": {"truncation": value, "occlusion": 2},
+                }))
+                .unwrap_or_else(|e| panic!("truncation {value} failed: {e}"));
+                assert_eq!(ann.truncation(), None, "truncation {value}");
+                assert_eq!(ann.occlusion(), Some(2), "truncation {value}");
+            }
+
+            let ann: Annotation = serde_json::from_value(json!({
+                "attributes": {"truncation": 0, "occlusion": 255},
+            }))
+            .unwrap();
+            assert_eq!(ann.truncation(), Some(0));
+            assert_eq!(ann.occlusion(), Some(255));
+        }
+
+        #[test]
+        fn attributes_with_no_valid_value_read_as_absent() {
+            let ann: Annotation = serde_json::from_value(json!({
+                "attributes": {"truncation": -1, "occlusion": "heavy"},
+            }))
+            .unwrap();
+            assert_eq!(ann.attributes(), None);
+        }
+
+        #[test]
+        fn attributes_ignore_unknown_keys() {
+            let ann: Annotation = serde_json::from_value(json!({
+                "attributes": {
+                    "truncation": 1,
+                    "difficulty": "hard",
+                    "visibility": 0.4,
+                    "tags": ["a", "b"],
+                    "nested": {"occlusion": 2},
+                },
+            }))
+            .unwrap();
+            assert_eq!(
+                ann.attributes(),
+                Some(&AnnotationAttributes {
+                    truncation: Some(1),
+                    occlusion: None,
+                })
+            );
+        }
+
+        #[test]
+        fn attributes_deserialize_directly_from_any_value() {
+            let attributes: AnnotationAttributes = serde_json::from_value(json!("x")).unwrap();
+            assert_eq!(attributes, AnnotationAttributes::default());
+            let attributes: AnnotationAttributes =
+                serde_json::from_value(json!({"truncation": 1, "occlusion": -1})).unwrap();
+            assert_eq!(attributes.truncation, Some(1));
+            assert_eq!(attributes.occlusion, None);
+        }
+
+        #[test]
+        fn samples_list_page_parses_when_an_annotation_has_bad_attributes() {
+            let page = json!({
+                "samples": [{
+                    "id": 1,
+                    "image_name": "a.jpg",
+                    "annotations": [
+                        {
+                            "object_reference": "o1",
+                            "label_name": "car",
+                            "attributes": {"truncation": 0, "occlusion": 1},
+                            "box2d": {"x": 0.1, "y": 0.1, "w": 0.2, "h": 0.2},
+                        },
+                        {
+                            "object_reference": "o2",
+                            "label_name": "dontcare",
+                            "attributes": {"truncation": -1, "occlusion": -1},
+                            "box2d": {"x": 0.3, "y": 0.3, "w": 0.1, "h": 0.1},
+                        },
+                        {
+                            "object_reference": "o3",
+                            "label_name": "person",
+                            "attributes": [1],
+                            "box2d": {"x": 0.5, "y": 0.5, "w": 0.1, "h": 0.1},
+                        },
+                    ],
+                }, {
+                    "id": 2,
+                    "image_name": "b.jpg",
+                    "annotations": [{
+                        "object_reference": "o4",
+                        "label_name": "truck",
+                        "attributes": "occluded",
+                        "box2d": {"x": 0.2, "y": 0.2, "w": 0.4, "h": 0.4},
+                    }],
+                }],
+                "continue_token": null,
+            });
+
+            let result: crate::api::SamplesListResult = serde_json::from_value(page).unwrap();
+            assert_eq!(result.samples.len(), 2);
+
+            let first = &result.samples[0].annotations;
+            assert_eq!(first.len(), 3);
+            assert_eq!(first[0].truncation(), Some(0));
+            assert_eq!(first[0].occlusion(), Some(1));
+            assert_eq!(first[1].label().map(String::as_str), Some("dontcare"));
+            assert_eq!(first[1].attributes(), None);
+            assert_eq!(first[2].label().map(String::as_str), Some("person"));
+            assert_eq!(first[2].attributes(), None);
+            assert!(first.iter().all(|a| a.box2d().is_some()));
+
+            let second = &result.samples[1].annotations;
+            assert_eq!(second.len(), 1);
+            assert_eq!(second[0].object_id().map(String::as_str), Some("o4"));
+            assert_eq!(second[0].attributes(), None);
+        }
+
+        #[test]
+        fn tracking_id_reads_and_writes_its_own_key() {
+            let ann: Annotation =
+                serde_json::from_value(json!({"object_id": "o1", "tracking_id": "track-7"}))
+                    .unwrap();
+            assert_eq!(ann.tracking_id().map(String::as_str), Some("track-7"));
+            assert_eq!(ann.object_id().map(String::as_str), Some("o1"));
+
+            let json = serde_json::to_value(&ann).unwrap();
+            assert_eq!(json["tracking_id"], "track-7");
+            assert_eq!(json["object_reference"], "o1");
+
+            let ann: Annotation = serde_json::from_value(json!({"tracking_id": ""})).unwrap();
+            assert_eq!(ann.tracking_id(), None);
+
+            let ann: Annotation = serde_json::from_value(json!({"label_name": "car"})).unwrap();
+            assert_eq!(ann.tracking_id(), None);
+            assert!(
+                serde_json::to_value(&ann)
+                    .unwrap()
+                    .get("tracking_id")
+                    .is_none()
+            );
+
+            let mut ann = Annotation::new();
+            ann.set_tracking_id(Some("t1".to_string()));
+            assert_eq!(ann.tracking_id().map(String::as_str), Some("t1"));
+            assert_eq!(ann.object_id(), None);
+            ann.set_tracking_id(None);
+            assert_eq!(ann.tracking_id(), None);
+        }
+
+        #[cfg(feature = "polars")]
+        #[test]
+        fn samples_dataframe_writes_tracking_id_column() {
+            use polars::prelude::DataType;
+
+            let annotation = |tracking_id: Option<&str>| {
+                let mut ann = Annotation::new();
+                ann.set_name(Some("img".to_string()));
+                ann.set_label(Some("car".to_string()));
+                ann.set_box2d(Some(Box2d::new(0.1, 0.1, 0.2, 0.2)));
+                ann.set_tracking_id(tracking_id.map(String::from));
+                ann
+            };
+            let sample = Sample {
+                image_name: Some("img.jpg".to_string()),
+                annotations: vec![annotation(Some("t1")), annotation(None)],
+                ..Default::default()
+            };
+
+            let df = samples_dataframe(&[sample]).unwrap();
+            let tracking_id = df.column("tracking_id").unwrap();
+            assert_eq!(tracking_id.dtype(), &DataType::String);
+            let values: Vec<Option<&str>> = tracking_id.str().unwrap().iter().collect();
+            assert_eq!(values, [Some("t1"), None]);
+            assert!(df.column("object_id").is_err());
+
+            let sample = Sample {
+                image_name: Some("img.jpg".to_string()),
+                annotations: vec![annotation(None)],
+                ..Default::default()
+            };
+            let df = samples_dataframe(&[sample]).unwrap();
+            assert!(df.column("tracking_id").is_err());
+        }
     }
 
     #[cfg(feature = "polars")]

@@ -3261,6 +3261,248 @@ async fn samples_list_maps_403_to_permission_denied() {
     );
 }
 
+/// Mounts `label.list` returning `labels` as `(name, index)`, `samples.count`
+/// and one `samples.list` page holding `samples`, and returns the samples the
+/// client lists.
+async fn list_mocked_samples(
+    server: &MockServer,
+    labels: &[(&str, u64)],
+    samples: serde_json::Value,
+) -> Vec<Sample> {
+    let labels: Vec<_> = labels
+        .iter()
+        .enumerate()
+        .map(|(id, (name, index))| json!({"id": id + 1, "index": index, "name": name}))
+        .collect();
+    Mock::given(method("POST"))
+        .and(path("/api"))
+        .and(rpc_method_body("label.list"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(rpc_result(json!(labels))))
+        .mount(server)
+        .await;
+
+    let total = samples.as_array().map_or(0, Vec::len);
+    Mock::given(method("POST"))
+        .and(path("/api"))
+        .and(rpc_method_body("samples.count"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(rpc_result(json!({ "total": total }))),
+        )
+        .mount(server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/api"))
+        .and(rpc_method_body("samples.list"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(rpc_result(json!({
+            "samples": samples,
+            "continue_token": null
+        }))))
+        .mount(server)
+        .await;
+
+    client_for(&server.uri())
+        .samples(DatasetID::from(1u64), None, &[], &[], &[], None, None)
+        .await
+        .expect("samples.list should parse")
+}
+
+/// A `samples.list` response without `attributes`, `tracking_id` or geometry
+/// scores leaves those fields empty and their dataframe columns absent.
+#[tokio::test]
+#[serial]
+async fn samples_list_without_attributes_tracking_id_or_score_reads_them_as_none() {
+    let server = MockServer::start().await;
+    let samples = list_mocked_samples(
+        &server,
+        &[("car", 2), ("person", 0)],
+        json!([{
+            "id": 10,
+            "image_name": "plain.jpg",
+            "group_name": "train",
+            "width": 100,
+            "height": 100,
+            "annotations": [
+                {
+                    "object_reference": "",
+                    "label_name": "car",
+                    "label_index": 2,
+                    "box2d": {"x": 0.1, "y": 0.2, "w": 0.3, "h": 0.4}
+                },
+                {
+                    "object_reference": "obj-2",
+                    "label_name": "person",
+                    "label_index": 0,
+                    "mask": {"polygon": [[[0.25, 0.5], [0.75, 0.5], [0.75, 0.25]]]}
+                }
+            ]
+        }]),
+    )
+    .await;
+
+    assert_eq!(samples.len(), 1);
+    let annotations = samples[0].annotations();
+    assert_eq!(annotations.len(), 2);
+    for ann in annotations {
+        assert_eq!(ann.attributes(), None);
+        assert_eq!(ann.truncation(), None);
+        assert_eq!(ann.occlusion(), None);
+        assert_eq!(ann.tracking_id(), None);
+        assert_eq!(ann.box2d_score(), None);
+        assert_eq!(ann.polygon_score(), None);
+    }
+    assert_eq!(annotations[0].object_id(), None);
+    assert_eq!(annotations[0].label_index(), Some(2));
+    assert!(annotations[0].box2d().is_some());
+    assert_eq!(
+        annotations[1].object_id().map(String::as_str),
+        Some("obj-2")
+    );
+    assert_eq!(annotations[1].label_index(), Some(0));
+    assert!(annotations[1].polygon().is_some());
+
+    #[cfg(feature = "polars")]
+    {
+        let df = edgefirst_client::samples_dataframe(&samples).unwrap();
+        assert_eq!(df.height(), 2);
+        for column in [
+            "tracking_id",
+            "truncation",
+            "occlusion",
+            "box2d_score",
+            "polygon_score",
+        ] {
+            assert!(
+                df.column(column).is_err(),
+                "column {column} should be absent"
+            );
+        }
+        let label_index: Vec<Option<u64>> = df
+            .column("label_index")
+            .unwrap()
+            .u64()
+            .unwrap()
+            .iter()
+            .collect();
+        assert_eq!(label_index, [Some(2), Some(0)]);
+    }
+}
+
+/// A `samples.list` response carrying `attributes`, `tracking_id` and
+/// per-geometry `score` fills the annotation fields and dataframe columns.
+#[tokio::test]
+#[serial]
+async fn samples_list_reads_attributes_tracking_id_and_geometry_score() {
+    let server = MockServer::start().await;
+    let samples = list_mocked_samples(
+        &server,
+        &[("pedestrian", 0), ("car", 3)],
+        json!([{
+            "id": 20,
+            "image_name": "tracked.jpg",
+            "group_name": "val",
+            "width": 100,
+            "height": 100,
+            "annotations": [
+                {
+                    "object_reference": "obj-1",
+                    "tracking_id": "track-7",
+                    "label_name": "pedestrian",
+                    "label_index": 0,
+                    "attributes": {"truncation": 0, "occlusion": 2, "difficulty": "hard"},
+                    "box2d": {"x": 0.1, "y": 0.2, "w": 0.3, "h": 0.4, "score": 0.75}
+                },
+                {
+                    "object_reference": "obj-2",
+                    "label_name": "car",
+                    "label_index": 3,
+                    "attributes": {"truncation": -1, "occlusion": 1.5},
+                    "box2d": {"x": 0.5, "y": 0.5, "w": 0.2, "h": 0.2}
+                }
+            ]
+        }]),
+    )
+    .await;
+
+    assert_eq!(samples.len(), 1);
+    let annotations = samples[0].annotations();
+    assert_eq!(annotations.len(), 2);
+
+    let tracked = &annotations[0];
+    assert_eq!(tracked.object_id().map(String::as_str), Some("obj-1"));
+    assert_eq!(tracked.tracking_id().map(String::as_str), Some("track-7"));
+    assert_eq!(tracked.label_index(), Some(0));
+    assert_eq!(tracked.truncation(), Some(0));
+    assert_eq!(tracked.occlusion(), Some(2));
+    assert_eq!(tracked.box2d_score(), Some(0.75));
+    let box2d = tracked.box2d().expect("box2d");
+    assert!((box2d.left() - 0.1).abs() < 1e-6);
+    assert!((box2d.top() - 0.2).abs() < 1e-6);
+
+    let other = &annotations[1];
+    assert_eq!(other.tracking_id(), None);
+    assert_eq!(other.attributes(), None);
+    assert_eq!(other.box2d_score(), None);
+    assert_eq!(other.label_index(), Some(3));
+
+    #[cfg(feature = "polars")]
+    {
+        use polars::prelude::DataType;
+
+        let df = edgefirst_client::samples_dataframe(&samples).unwrap();
+        assert_eq!(df.height(), 2);
+
+        let tracking_id = df.column("tracking_id").unwrap();
+        assert_eq!(tracking_id.dtype(), &DataType::String);
+        let tracking_id: Vec<Option<&str>> = tracking_id.str().unwrap().iter().collect();
+        assert_eq!(tracking_id, [Some("track-7"), None]);
+
+        let object_id: Vec<Option<&str>> = df
+            .column("object_id")
+            .unwrap()
+            .str()
+            .unwrap()
+            .iter()
+            .collect();
+        assert_eq!(object_id, [Some("obj-1"), Some("obj-2")]);
+
+        let truncation: Vec<Option<u32>> = df
+            .column("truncation")
+            .unwrap()
+            .u32()
+            .unwrap()
+            .iter()
+            .collect();
+        assert_eq!(truncation, [Some(0), None]);
+        let occlusion: Vec<Option<u32>> = df
+            .column("occlusion")
+            .unwrap()
+            .u32()
+            .unwrap()
+            .iter()
+            .collect();
+        assert_eq!(occlusion, [Some(2), None]);
+
+        let score: Vec<Option<f32>> = df
+            .column("box2d_score")
+            .unwrap()
+            .f32()
+            .unwrap()
+            .iter()
+            .collect();
+        assert_eq!(score, [Some(0.75), None]);
+
+        let label_index: Vec<Option<u64>> = df
+            .column("label_index")
+            .unwrap()
+            .u64()
+            .unwrap()
+            .iter()
+            .collect();
+        assert_eq!(label_index, [Some(0), Some(3)]);
+    }
+}
+
 /// `samples.populate2` must send GPS/IMU under `sensors` as an object map —
 /// the shape Samples_Populate reads (`value.(map[string]interface{})`), not
 /// the array `samples.list` returns.
@@ -3324,6 +3566,60 @@ async fn populate_samples_sends_gps_imu_as_sensors_object() {
         .expect("populate2 with gps/imu should succeed");
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].uuid, "11111111-1111-1111-1111-111111111111");
+}
+
+/// `samples.populate2` sends `tracking_id` and `attributes` as top-level keys
+/// of each annotation, next to `object_reference`.
+#[tokio::test]
+#[serial]
+async fn populate_samples_sends_tracking_id_and_attributes() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/api"))
+        .and(body_partial_json(json!({
+            "method": "samples.populate2",
+            "params": {
+                "samples": [{
+                    "annotations": [{
+                        "object_reference": "obj-1",
+                        "tracking_id": "track-7",
+                        "attributes": {"truncation": 1, "occlusion": 2}
+                    }]
+                }]
+            }
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(rpc_result(json!([{
+            "uuid": "11111111-1111-1111-1111-111111111111",
+            "urls": []
+        }]))))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let mut sample = Sample::new();
+    sample.files = vec![SampleFile::with_filename(
+        "image".to_string(),
+        "tracked.png".to_string(),
+    )];
+    let mut ann = Annotation::new();
+    ann.set_object_id(Some("obj-1".into()));
+    ann.set_tracking_id(Some("track-7".into()));
+    ann.set_truncation(Some(1));
+    ann.set_occlusion(Some(2));
+    ann.set_box2d(Some(edgefirst_client::Box2d::new(0.1, 0.1, 0.2, 0.2)));
+    sample.annotations = vec![ann];
+
+    let results = client_for(&server.uri())
+        .populate_samples(
+            DatasetID::from(1u64),
+            Some(AnnotationSetID::from(2u64)),
+            vec![sample],
+            None,
+        )
+        .await
+        .expect("populate2 with tracking_id and attributes should succeed");
+    assert_eq!(results.len(), 1);
 }
 
 /// Failure path for `samples.populate2` — the server returns a JSON-RPC

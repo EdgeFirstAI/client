@@ -2799,6 +2799,18 @@ class Annotation:
     @occlusion.setter
     def occlusion(self, value: Optional[int]) -> None: ...
     @property
+    def tracking_id(self) -> Optional[str]:
+        """
+        The track identifier, independent of ``object_id``.
+
+        Returns:
+            Optional[str]: The track identifier or None.
+        """
+        ...
+
+    @tracking_id.setter
+    def tracking_id(self, value: Optional[str]) -> None: ...
+    @property
     def box2d(self) -> Optional[Box2d]:
         """
         The 2D bounding box associated with this annotation, if available.
