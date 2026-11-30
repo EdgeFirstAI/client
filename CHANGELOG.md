@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Optional `timestamp` Arrow column: the capture time, in nanoseconds since the Unix epoch, UTC. `samples_dataframe` writes it from each sample's `date`, and `upload-dataset` sends it as the sample's date, so Studio shows the capture time instead of the upload time.
+- Optional `timestamp` dataset column: the capture time as a `Datetime` with nanosecond resolution in UTC (Arrow `Timestamp(Nanosecond, "UTC")`). `samples_dataframe` (Python `Client.samples_dataframe`) writes it from each sample's `date`, and `upload-dataset` sends it as the sample's date, so Studio shows the capture time instead of the upload time. `upload-dataset` also reads a `timestamp` column in microseconds or milliseconds, in any time zone, without a time zone (as UTC), or as `Int64` nanoseconds since the Unix epoch.
 
 ### Fixed
 

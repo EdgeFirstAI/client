@@ -2696,7 +2696,7 @@ fn convert_polygon_to_nested_series(polygon: &Polygon) -> Series {
 /// - `neg_label_indices`: Verified-absent label indices (`List<UInt32>`)
 /// - `not_exhaustive_label_indices`: Incomplete label indices (`List<UInt32>`)
 /// - `timing`: Pipeline timing (`Struct{load, preprocess, inference, decode} of Int64`)
-/// - `timestamp`: Capture time, nanoseconds since the Unix epoch, UTC (`Int64`)
+/// - `timestamp`: Capture time (`Datetime[ns, UTC]`)
 ///
 /// # Example
 ///
@@ -3030,7 +3030,9 @@ pub fn samples_dataframe(samples: &[Sample]) -> Result<DataFrame, Error> {
     .into_series()
     .into();
 
-    let timestamps_col: Column = Series::new("timestamp".into(), timestamps).into();
+    let timestamps_col: Column = Series::new("timestamp".into(), timestamps)
+        .into_datetime(TimeUnit::Nanoseconds, Some(TimeZone::UTC))
+        .into();
 
     // Collect all columns, then drop any where ALL values are null (except "name")
     let all_columns: Vec<Column> = vec![
@@ -6087,8 +6089,12 @@ mod versioning_deser_tests {
         sample.date = Some(chrono::DateTime::from_timestamp_nanos(NS));
 
         let df = samples_dataframe(&[sample]).unwrap();
-        let column = df.column("timestamp").unwrap().i64().unwrap().clone();
-        assert_eq!(column.get(0), Some(NS));
+        let column = df.column("timestamp").unwrap();
+        assert_eq!(
+            column.dtype(),
+            &DataType::Datetime(TimeUnit::Nanoseconds, Some(TimeZone::UTC))
+        );
+        assert_eq!(column.datetime().unwrap().physical().get(0), Some(NS));
     }
 }
 

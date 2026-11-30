@@ -458,7 +458,7 @@ Both formats share the same logical schema. Arrow IPC is optimized for local per
     ('size', Array(UInt32, shape=(2,))),  # [width, height] - image dimensions
     ('location', Array(Float32, shape=(2,))),  # [lat, lon]
     ('pose', Array(Float32, shape=(3,))),  # [roll, pitch, yaw], signed degrees
-    ('timestamp', Int64),  # OPTIONAL - capture time, nanoseconds since the Unix epoch, UTC
+    ('timestamp', Datetime(time_unit='ns', time_zone='UTC')),  # OPTIONAL - capture time
     ('degradation', String),
     ('neg_label_indices', List(UInt32)),  # OPTIONAL - label_index values verified absent (LVIS)
     ('not_exhaustive_label_indices', List(UInt32)),  # OPTIONAL - label_index values with incomplete annotation (LVIS)
@@ -1493,9 +1493,11 @@ The JSON representation uses named fields `{roll, pitch, yaw}` in the `sensors.i
 
 #### timestamp
 
-**Type**: `Int64` (nullable), nanoseconds since the Unix epoch, UTC
+**Type**: `Datetime(time_unit='ns', time_zone='UTC')` (nullable); Arrow `Timestamp(Nanosecond, "UTC")`, Parquet `TIMESTAMP(NANOS, isAdjustedToUTC=true)`
 
-The time the image was captured. A sample-level field, repeated on every annotation row of the sample.
+The time the image was captured, with nanosecond resolution. A sample-level field, repeated on every annotation row of the sample. Written by client v2.22.0 and later.
+
+**Reading**: `upload-dataset` also accepts a `Datetime` column in microseconds or milliseconds, a `Datetime` with any time zone (the stored instant is used), a `Datetime` without a time zone (read as UTC), and `Int64` nanoseconds since the Unix epoch. Any other type is an error.
 
 **Studio compatibility**: `upload-dataset` and `populate_samples` send it as the sample's `date`. Without it, Studio uses the upload time.
 
