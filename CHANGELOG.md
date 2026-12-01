@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `Annotation::tracking_id` and `Annotation::set_tracking_id` (Python `Annotation.tracking_id`) carry a track identifier, read from and sent as a top-level `tracking_id` key on each annotation. It is independent of `object_id`, which is unchanged. An empty, absent or non-string `tracking_id` reads as `None`, and `set_tracking_id` stores an empty string as `None`, so responses from Studio servers that do not return it parse as before.
+- Optional `tracking_id` dataset column (`String`). `samples_dataframe` (Python `Client.samples_dataframe`) writes it when at least one annotation has a tracking id, and `upload-dataset` reads it when present. `visdrone-to-arrow` still writes VID target ids to `object_id` only.
+
+### Changed
+
+- `upload-dataset` warns that Studio does not store the `truncation`, `occlusion` and `tracking_id` columns from an upload and that servers holding them return them through `samples.list`, in place of warning that Studio does not store `truncation` and `occlusion`. `category_frequency` is reported in its own warning as not stored by Studio.
+
+### Fixed
+
+- Listing samples no longer fails when an annotation's `attributes` has an unexpected shape. An `attributes` value that is not an object is read as absent, a `truncation` or `occlusion` value that is not an integer from 0 to 255 (such as KITTI DontCare `-1`, a float, a string or a value above 255) is read as `None` for that key, and other keys are ignored. Before, one such annotation failed the whole `samples.list` page. `AnnotationAttributes` keeps its fields and accepts any JSON value when deserialized directly.
+- A sample whose annotations fail to parse reports the annotation's own error instead of `data did not match any variant of untagged enum AnnotationsFormat`.
+
 ## [2.22.0] - 2026-11-30
 
 ### Added

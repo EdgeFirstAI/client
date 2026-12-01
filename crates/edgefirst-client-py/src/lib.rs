@@ -9309,6 +9309,16 @@ impl Annotation {
         self.0.set_occlusion(value);
     }
 
+    #[getter]
+    pub fn tracking_id(&self) -> Option<String> {
+        self.0.tracking_id().cloned()
+    }
+
+    #[setter]
+    pub fn set_tracking_id(&mut self, value: Option<String>) {
+        self.0.set_tracking_id(value);
+    }
+
     /// Sets the 2D bounding box for this annotation.
     pub fn set_box2d(&mut self, box2d: Option<&Box2d>) {
         self.0.set_box2d(box2d.map(|b| b.0.clone()));
