@@ -9,13 +9,29 @@ Tests FileTokenStorage, MemoryTokenStorage, custom Python storage implementation
 and the Client builder methods for storage configuration.
 """
 
+import base64
 import os
 import tempfile
 import time
 import unittest
 import warnings
+from unittest import mock
 
 import edgefirst_client as ec
+
+
+def _b64(data: bytes) -> str:
+    return base64.b64encode(data).decode().rstrip("=")
+
+
+# Unsigned JWT with server="stage".
+STAGE_JWT = ".".join(
+    (
+        _b64(b'{"alg":"none","typ":"JWT"}'),
+        _b64(b'{"server":"stage","exp":2000000000}'),
+        _b64(b"sig"),
+    )
+)
 
 
 class TestFileTokenStorage(unittest.TestCase):
@@ -200,11 +216,30 @@ class TestCustomPythonStorage(unittest.TestCase):
 class TestClientStorageBuilder(unittest.TestCase):
     """Test suite for Client storage builder methods."""
 
+    def setUp(self):
+        """Point the default token storage at an empty temporary home."""
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        env = mock.patch.dict(
+            os.environ,
+            {"HOME": home.name, "XDG_CONFIG_HOME": os.path.join(home.name, ".config")},
+        )
+        env.start()
+        self.addCleanup(env.stop)
+        path = os.path.realpath(ec.FileTokenStorage().path)
+        if not path.startswith(os.path.realpath(home.name) + os.sep):
+            self.skipTest("default token path is not under HOME on this platform")
+
     def test_default_client_has_storage(self):
         """Test that default Client() uses file storage."""
         client = ec.Client()
         # Default URL should be saas
         self.assertEqual(client.url, "https://edgefirst.studio")
+
+    def test_default_client_points_at_stored_token_server(self):
+        """Test that Client() points at the server of the stored token."""
+        ec.FileTokenStorage().store(STAGE_JWT)
+        self.assertEqual(ec.Client().url, "https://stage.edgefirst.studio")
 
     def test_with_memory_storage(self):
         """Test Client().with_memory_storage() returns client with memory storage."""
