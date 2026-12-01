@@ -1123,6 +1123,116 @@ fn restore_and_wait(
     Ok(dataset_id)
 }
 
+/// What a restored dataset holds, read through the library API.
+#[derive(Default)]
+struct DatasetContents {
+    labels: BTreeSet<String>,
+    box2d_labels: BTreeSet<String>,
+    segmentation_labels: BTreeSet<String>,
+    box3d_count: usize,
+    image_samples: u64,
+    depth_samples: u64,
+    sensor_samples: u64,
+    located_samples: usize,
+}
+
+/// Reads the labels, annotations and sample files of a dataset.
+fn dataset_contents(dataset_id: &str) -> Result<DatasetContents, Box<dyn std::error::Error>> {
+    use edgefirst_client::{AnnotationType, Client, DatasetID, FileType};
+
+    let client = Client::new()?.with_token_path(None)?;
+    let dataset_id = DatasetID::try_from(dataset_id)?;
+    let sensors = [
+        FileType::LidarPcd,
+        FileType::LidarDepth,
+        FileType::LidarReflect,
+        FileType::RadarPcd,
+        FileType::RadarCube,
+    ];
+
+    let rt = tokio::runtime::Runtime::new()?;
+    rt.block_on(async {
+        let mut contents = DatasetContents {
+            labels: client
+                .labels(dataset_id, None)
+                .await?
+                .iter()
+                .map(|label| label.name().to_string())
+                .collect(),
+            ..Default::default()
+        };
+        contents.image_samples = client
+            .samples_count(dataset_id, None, &[], &[], &[FileType::Image], None)
+            .await?
+            .total;
+        contents.depth_samples = client
+            .samples_count(dataset_id, None, &[], &[], &[FileType::LidarDepth], None)
+            .await?
+            .total;
+        contents.sensor_samples = client
+            .samples_count(dataset_id, None, &[], &[], &sensors, None)
+            .await?
+            .total;
+
+        let annotation_set_id = client
+            .annotation_sets(dataset_id, None)
+            .await?
+            .first()
+            .map(|set| set.id());
+        let annotated = client
+            .samples(
+                dataset_id,
+                annotation_set_id,
+                &[
+                    AnnotationType::Box2d,
+                    AnnotationType::Box3d,
+                    AnnotationType::Polygon,
+                    AnnotationType::Mask,
+                ],
+                &[],
+                &[],
+                None,
+                None,
+            )
+            .await?;
+        for annotation in annotated.iter().flat_map(|sample| sample.annotations()) {
+            let label = annotation.label().cloned().unwrap_or_default();
+            if annotation.box2d().is_some() {
+                contents.box2d_labels.insert(label.clone());
+            }
+            if annotation.box3d().is_some() {
+                contents.box3d_count += 1;
+            }
+            if annotation.polygon().is_some() || annotation.mask().is_some() {
+                contents.segmentation_labels.insert(label);
+            }
+        }
+
+        let images = client
+            .samples(
+                dataset_id,
+                None,
+                &[],
+                &[],
+                &[FileType::Image],
+                None,
+                None,
+            )
+            .await?;
+        contents.located_samples = images
+            .iter()
+            .filter(|sample| {
+                sample
+                    .location()
+                    .is_some_and(|loc| loc.gps.is_some() || loc.imu.is_some())
+            })
+            .count();
+
+        Ok::<_, edgefirst_client::Error>(contents)
+    })
+    .map_err(Into::into)
+}
+
 #[test]
 fn test_version() -> Result<(), Box<dyn std::error::Error>> {
     println!("STUDIO_SERVER: {:?}", env::var("STUDIO_SERVER"));
@@ -5100,6 +5210,18 @@ fn test_snapshot_restore_with_mcap_processing() -> Result<(), Box<dyn std::error
         ],
     )?;
     datasets_to_cleanup.push(DatasetCleanup(dataset_id.clone()));
+    let contents = dataset_contents(&dataset_id)?;
+    for label in ["person", "car", "truck"] {
+        assert!(
+            contents.labels.contains(label),
+            "missing label {label}: {:?}",
+            contents.labels
+        );
+    }
+    assert!(!contents.box2d_labels.is_empty(), "no 2D boxes");
+    assert!(contents.box3d_count > 0, "no 3D boxes");
+    assert!(!contents.segmentation_labels.is_empty(), "no masks");
+    assert!(contents.depth_samples > 0, "no depth maps");
     println!("✓ Created dataset with autolabel: {}", dataset_id);
 
     // Test 2: Restore into an existing dataset and upload existing MCAP detections
@@ -5129,6 +5251,12 @@ fn test_snapshot_restore_with_mcap_processing() -> Result<(), Box<dyn std::error
     )?;
     assert_eq!(dataset_id, target.0, "restore must fill the given dataset");
     datasets_to_cleanup.push(DatasetCleanup(dataset_id.clone()));
+    let contents = dataset_contents(&dataset_id)?;
+    assert!(
+        contents.box2d_labels.contains("person"),
+        "no 2D boxes of person: {:?}",
+        contents.box2d_labels
+    );
     println!("✓ Restored into existing dataset with MCAP detections: {}", dataset_id);
     
     // Test 3: Restore into a new dataset with only image topics and 
@@ -5154,6 +5282,10 @@ fn test_snapshot_restore_with_mcap_processing() -> Result<(), Box<dyn std::error
         ],
     )?;
     datasets_to_cleanup.push(DatasetCleanup(dataset_id.clone()));
+    let contents = dataset_contents(&dataset_id)?;
+    assert!(contents.image_samples > 0, "no images");
+    assert_eq!(contents.sensor_samples, 0, "radar or lidar was not filtered");
+    assert_eq!(contents.located_samples, 0, "pose/imu or gps was not filtered");
     println!("✓ Restored into new dataset with only image topics: {}", dataset_id);
    
     // Test 4: Restore into an existing dataset with custom model detections
@@ -5186,6 +5318,17 @@ fn test_snapshot_restore_with_mcap_processing() -> Result<(), Box<dyn std::error
         )?;
         assert_eq!(dataset_id, target.0, "restore must fill the given dataset");
         datasets_to_cleanup.push(DatasetCleanup(dataset_id.clone()));
+        let contents = dataset_contents(&dataset_id)?;
+        assert!(
+            contents.box2d_labels.contains("coffeecup"),
+            "no 2D boxes of coffeecup: {:?}",
+            contents.box2d_labels
+        );
+        assert!(
+            contents.segmentation_labels.contains("coffeecup"),
+            "no masks of coffeecup: {:?}",
+            contents.segmentation_labels
+        );
         println!("✓ Restored into existing dataset with custom Coffee Cup model detections: {}", dataset_id);
     } else {
         println!("Training session '{CUSTOM_TRAIN_SESSION}' with a .fp32.onnx artifact not found, skipping step 4");

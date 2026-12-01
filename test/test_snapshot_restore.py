@@ -20,6 +20,7 @@ The topic filter needs a server with dve-database v4.7.x or later.
 import time
 import unittest
 from os import environ
+from types import SimpleNamespace
 
 from edgefirst_client import AnnotationType, FileType
 
@@ -121,10 +122,11 @@ class TestSnapshotRestore(unittest.TestCase):
     def image_count(self, dataset_id):
         return self.client.samples_count(dataset_id).total
 
-    def annotation_count(self, dataset_id):
+    def contents(self, dataset_id):
+        """Read the labels, annotations and sample files of a dataset."""
         annotation_sets = self.client.annotation_sets(dataset_id)
         self.assertGreater(len(annotation_sets), 0)
-        samples = self.client.samples(
+        annotated = self.client.samples(
             dataset_id,
             annotation_set_id=annotation_sets[0].id,
             annotation_types=[
@@ -134,7 +136,34 @@ class TestSnapshotRestore(unittest.TestCase):
                 AnnotationType.Mask,
             ],
         )
-        return sum(len(sample.annotations) for sample in samples)
+        box2d_labels = set()
+        segmentation_labels = set()
+        box3d_count = 0
+        for sample in annotated:
+            for annotation in sample.annotations:
+                if annotation.box2d is not None:
+                    box2d_labels.add(annotation.label)
+                if annotation.box3d is not None:
+                    box3d_count += 1
+                if annotation.polygon is not None or annotation.mask is not None:
+                    segmentation_labels.add(annotation.label)
+        images = self.client.samples(dataset_id, types=[FileType.Image])
+        return SimpleNamespace(
+            labels={label.name for label in self.client.labels(dataset_id)},
+            box2d_labels=box2d_labels,
+            segmentation_labels=segmentation_labels,
+            box3d_count=box3d_count,
+            image_samples=self.image_count(dataset_id),
+            depth_samples=self.client.samples_count(
+                dataset_id, types=[FileType.LidarDepth]
+            ).total,
+            sensor_samples=self.client.samples_count(
+                dataset_id, types=SENSOR_FILE_TYPES
+            ).total,
+            located_samples=sum(
+                1 for s in images if s.location is not None or s.pose is not None
+            ),
+        )
 
     def test_1_restore_new_dataset_with_agtg_and_depth(self):
         snapshot_id = self.find_snapshot(MCAP_SNAPSHOT_DEFAULT)
@@ -149,8 +178,14 @@ class TestSnapshotRestore(unittest.TestCase):
             fps=1,
         )
         self.assertIsNotNone(dataset_id)
-        self.assertGreater(self.image_count(dataset_id), 0)
-        self.assertGreater(self.annotation_count(dataset_id), 0)
+        contents = self.contents(dataset_id)
+        self.assertGreater(contents.image_samples, 0)
+        for label in ("person", "car", "truck"):
+            self.assertIn(label, contents.labels)
+        self.assertTrue(contents.box2d_labels, "no 2D boxes")
+        self.assertGreater(contents.box3d_count, 0, "no 3D boxes")
+        self.assertTrue(contents.segmentation_labels, "no masks")
+        self.assertGreater(contents.depth_samples, 0, "no depth maps")
 
     def test_2_restore_existing_dataset_with_preferred_topic(self):
         snapshot_id = self.find_snapshot(MCAP_SNAPSHOT_DEFAULT)
@@ -161,8 +196,9 @@ class TestSnapshotRestore(unittest.TestCase):
             preferred_topic="/lidar/points",
             fps=1,
         )
-        self.assertGreater(self.image_count(dataset_id), 0)
-        self.assertGreater(self.annotation_count(dataset_id), 0)
+        contents = self.contents(dataset_id)
+        self.assertGreater(contents.image_samples, 0)
+        self.assertIn("person", contents.box2d_labels, "no 2D boxes of person")
 
     def test_3_restore_image_topics_only(self):
         snapshot_id = self.find_snapshot(MCAP_SNAPSHOT_DEFAULT)
@@ -174,11 +210,10 @@ class TestSnapshotRestore(unittest.TestCase):
             fps=1,
         )
         self.assertIsNotNone(dataset_id)
-        self.assertGreater(self.image_count(dataset_id), 0)
-        sensor_count = self.client.samples_count(
-            dataset_id, types=SENSOR_FILE_TYPES
-        ).total
-        self.assertEqual(sensor_count, 0, "sensor topics were not filtered")
+        contents = self.contents(dataset_id)
+        self.assertGreater(contents.image_samples, 0)
+        self.assertEqual(contents.sensor_samples, 0, "radar or lidar not filtered")
+        self.assertEqual(contents.located_samples, 0, "pose or gps not filtered")
 
     def test_4_restore_with_custom_model(self):
         snapshot_id = self.find_snapshot(ZIP_ARROW_SNAPSHOT_DEFAULT)
@@ -190,8 +225,12 @@ class TestSnapshotRestore(unittest.TestCase):
             train_session_id=session_id,
             model_artifact=model_artifact,
         )
-        self.assertGreater(self.image_count(dataset_id), 0)
-        self.assertGreater(self.annotation_count(dataset_id), 0)
+        contents = self.contents(dataset_id)
+        self.assertGreater(contents.image_samples, 0)
+        self.assertIn("coffeecup", contents.box2d_labels, "no 2D boxes of coffeecup")
+        self.assertIn(
+            "coffeecup", contents.segmentation_labels, "no masks of coffeecup"
+        )
 
 
 if __name__ == "__main__":
