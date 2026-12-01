@@ -2682,12 +2682,8 @@ fn parse_arrow_samples(
                     annotation.set_object_id(Some(obj_id.clone()));
                 }
 
-                annotation.set_tracking_id(
-                    tracking_id_str
-                        .and_then(|s| s.get(idx))
-                        .filter(|s| !s.is_empty())
-                        .map(String::from),
-                );
+                annotation
+                    .set_tracking_id(tracking_id_str.and_then(|s| s.get(idx)).map(String::from));
 
                 // Optional annotation columns (2026.04 and later).
                 // `truncation`/`occlusion` are UInt32 columns holding u8-range
@@ -3506,16 +3502,17 @@ fn arrow_group_warning(df: &polars::prelude::DataFrame) -> Option<String> {
         })
 }
 
-/// Annotation columns that only newer Studio servers store.
+/// Annotation columns that Studio returns through `samples.list` but does not
+/// store from `upload-dataset`.
 #[cfg(feature = "polars")]
-const SERVER_DEPENDENT_COLUMNS: [&str; 3] = ["truncation", "occlusion", "tracking_id"];
+const LIST_ONLY_COLUMNS: [&str; 3] = ["truncation", "occlusion", "tracking_id"];
 
 /// Annotation columns that Studio does not store.
 #[cfg(feature = "polars")]
 const UNSTORED_COLUMNS: [&str; 1] = ["category_frequency"];
 
 /// Returns one warning per group of annotation columns in `df` that Studio
-/// may not store, naming the columns present.
+/// does not store from `upload-dataset`, naming the columns present.
 #[cfg(feature = "polars")]
 fn unstored_column_warnings(df: &polars::prelude::DataFrame) -> Vec<String> {
     let present = |columns: &[&str]| {
@@ -3527,10 +3524,10 @@ fn unstored_column_warnings(df: &polars::prelude::DataFrame) -> Vec<String> {
             .join(", ")
     };
     let mut warnings = Vec::new();
-    let server_dependent = present(&SERVER_DEPENDENT_COLUMNS);
-    if !server_dependent.is_empty() {
+    let list_only = present(&LIST_ONLY_COLUMNS);
+    if !list_only.is_empty() {
         warnings.push(format!(
-            "⚠ Older Studio servers do not store these annotation columns, and only newer servers return them through samples.list; keep the Arrow file as the source of truth: {server_dependent}"
+            "⚠ Studio does not store these annotation columns from upload-dataset; servers that hold them return them through samples.list. Keep the Arrow file as the source of truth: {list_only}"
         ));
     }
     let unstored = present(&UNSTORED_COLUMNS);
@@ -9279,6 +9276,19 @@ mod tests {
             assert_eq!(person.tracking_id(), None);
             assert_eq!(person.object_id(), None);
 
+            let mut df = samples_dataframe(&[sample(vec![annotation(
+                "car",
+                Some("obj-1"),
+                Some("track-1"),
+            )])])
+            .unwrap();
+            df.with_column(polars::prelude::Column::new("tracking_id".into(), [""]))
+                .unwrap();
+            let arrow = temp.path().join("empty-tracking-id.arrow");
+            edgefirst_client::coco::write_dataset(&mut df, &arrow, Default::default()).unwrap();
+            let samples = parse_annotations_from_arrow(&Some(arrow), &images, true, &pb).unwrap();
+            assert_eq!(samples[0].annotations[0].tracking_id(), None);
+
             let mut df =
                 samples_dataframe(&[sample(vec![annotation("car", Some("obj-1"), None)])]).unwrap();
             assert!(df.column("tracking_id").is_err());
@@ -9306,7 +9316,7 @@ mod tests {
             assert_eq!(
                 unstored_column_warnings(&attributes),
                 [
-                    "⚠ Older Studio servers do not store these annotation columns, and only newer servers return them through samples.list; keep the Arrow file as the source of truth: occlusion, tracking_id"
+                    "⚠ Studio does not store these annotation columns from upload-dataset; servers that hold them return them through samples.list. Keep the Arrow file as the source of truth: occlusion, tracking_id"
                 ]
             );
 
@@ -9319,7 +9329,7 @@ mod tests {
             assert_eq!(
                 unstored_column_warnings(&all),
                 [
-                    "⚠ Older Studio servers do not store these annotation columns, and only newer servers return them through samples.list; keep the Arrow file as the source of truth: truncation",
+                    "⚠ Studio does not store these annotation columns from upload-dataset; servers that hold them return them through samples.list. Keep the Arrow file as the source of truth: truncation",
                     "⚠ Studio does not yet store these annotation columns; keep the Arrow file as the source of truth: category_frequency",
                 ]
             );

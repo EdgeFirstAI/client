@@ -64,6 +64,8 @@ class TestAnnotationFlags(unittest.TestCase):
         self.assertIsNone(ann.object_id)
         ann.tracking_id = None
         self.assertIsNone(ann.tracking_id)
+        ann.tracking_id = ""
+        self.assertIsNone(ann.tracking_id)
 
 
 if __name__ == "__main__":

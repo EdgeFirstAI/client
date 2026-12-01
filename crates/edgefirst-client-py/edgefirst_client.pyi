@@ -2786,14 +2786,45 @@ class Annotation:
 
     @property
     def truncation(self) -> Optional[int]:
-        """Source truncation flag (VisDrone: 0 none, 1 = 1..50%)."""
+        """
+        Source truncation level, stored under ``truncation`` in the
+        annotation's ``attributes`` object. VisDrone: 0 none, 1 = 1..50%.
+
+        Assigning a value outside 0..255 raises ``OverflowError``. With
+        truncation and occlusion both None the annotation has no
+        ``attributes``.
+
+        Returns:
+            Optional[int]: The truncation level, or None when unset or when
+            the server value is not an integer in 0..255.
+
+        Examples:
+            >>> ann = Annotation()
+            >>> ann.truncation = 1
+            >>> ann.truncation  # Returns: 1
+        """
         ...
 
     @truncation.setter
     def truncation(self, value: Optional[int]) -> None: ...
     @property
     def occlusion(self) -> Optional[int]:
-        """Source occlusion flag (VisDrone: 0 none, 1 = 1..50%, 2 > 50%)."""
+        """
+        Source occlusion level, stored under ``occlusion`` in the
+        annotation's ``attributes`` object. VisDrone: 0 none, 1 = 1..50%,
+        2 > 50%.
+
+        Assigning a value outside 0..255 raises ``OverflowError``.
+
+        Returns:
+            Optional[int]: The occlusion level, or None when unset or when
+            the server value is not an integer in 0..255.
+
+        Examples:
+            >>> ann = Annotation()
+            >>> ann.occlusion = 2
+            >>> ann.occlusion  # Returns: 2
+        """
         ...
 
     @occlusion.setter
@@ -2801,10 +2832,17 @@ class Annotation:
     @property
     def tracking_id(self) -> Optional[str]:
         """
-        The track identifier, independent of ``object_id``.
+        The track identifier, independent of ``object_id``. Setting an
+        empty string stores None.
 
         Returns:
-            Optional[str]: The track identifier or None.
+            Optional[str]: The track identifier (wire key ``tracking_id``),
+            or None when unset or when the server returns it null or empty.
+
+        Examples:
+            >>> ann = Annotation()
+            >>> ann.tracking_id = "track-7"
+            >>> ann.tracking_id  # Returns: "track-7"
         """
         ...
 

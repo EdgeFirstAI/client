@@ -914,13 +914,13 @@ Readers should handle any version they recognize. Unknown future versions should
 #### tracking_id
 
 **Type**: `String` (nullable), annotation-level
-**Description**: Track identifier for the annotation, as assigned by a source dataset or tracker. It is independent of `object_id`, which links the geometries of one object and tracks objects across frames.
+**Description**: Track identifier for the annotation, as assigned by a source dataset or tracker. It is independent of `object_id`, which links the geometries of one object and tracks objects across frames. Source track identifiers that already populate `object_id`, such as the VisDrone `target_id`, stay in `object_id`.
 
-**JSON representation**: top-level `"tracking_id": "<id>"` on each annotation, omitted when absent. An empty string reads as absent.
+**JSON representation**: top-level `"tracking_id": "<id>"` on each annotation, omitted when absent. An empty or non-string value reads as absent, and setting an empty string stores none.
 
 **Writers**: `samples_dataframe` (and the commands built on it, such as `download-annotations`) write the column when at least one annotation has a `tracking_id`; otherwise the column is dropped like any all-null column. `upload-dataset` reads it when present. The VisDrone and COCO converters do not write it.
 
-**Studio compatibility**: older EdgeFirst Studio servers do not store or return `tracking_id`, and the client reads it as null. Newer servers return it through `samples.list`. `upload-dataset` sends it either way and warns when the column is present.
+**Studio compatibility**: EdgeFirst Studio does not store `tracking_id` from `upload-dataset`. Servers that hold it for an annotation return it through `samples.list`; otherwise the client reads it as null. `upload-dataset` sends it anyway and warns when the column is present.
 
 #### label / label_name
 
@@ -1079,7 +1079,7 @@ For a dataset with labels `[person, car, tree]` imported from COCO, `label_index
 
 **JSON representation**: nested object `"attributes": {"truncation": 1, "occlusion": 2}`, omitted when both are absent.
 
-**Studio compatibility**: older EdgeFirst Studio servers do not store these fields, and the client reads them as null. Newer servers return them through `samples.list` in the `attributes` object, which may carry other keys. `upload-dataset` sends them either way and warns when the columns are present; the Arrow file remains the source of truth.
+**Studio compatibility**: EdgeFirst Studio does not store these fields from `upload-dataset`. Servers that hold them for an annotation return them through `samples.list` in the `attributes` object, which may carry other keys; otherwise the client reads them as null. The client keeps only `truncation` and `occlusion` from that object, so other keys are not written to the Arrow file and are not sent back on upload. `upload-dataset` sends them anyway and warns when the columns are present; the Arrow file remains the source of truth.
 
 **Reading**: the client reads `attributes` leniently. A value that is not an object is treated as absent, a `truncation` or `occlusion` value that is not an integer in 0..=255 (for example KITTI DontCare `-1`) is treated as absent for that key, and other keys are ignored.
 
