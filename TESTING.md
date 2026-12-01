@@ -265,7 +265,34 @@ retain them for manual inspection after a test run:
 SKIP_CLEANUP=1 venv/bin/python -m unittest test.test_versioning -v
 ```
 
-### 3.5 Python Coverage (CI-equivalent)
+### 3.5 Snapshot Restore Tests
+
+`test/test_snapshot_restore.py` and `test_snapshot_restore_with_mcap_processing`
+in `crates/edgefirst-cli/tests/cli.rs` restore snapshots into the test project
+(AGTG with auto-depth, a preferred topic, image topics only, and a custom
+model), in that order. They run in the nightly Studio workflow with no extra
+configuration. The fixtures are constants in the tests and are found by name
+in the `Unit Testing` project; a test skips when its fixture is missing:
+
+| Fixture | Name |
+|---|---|
+| MCAP snapshot | `unit-testing-verdin-imx8mp` |
+| Zip and Arrow snapshot | `unit-testing-coffeecup-desk` |
+| Training session (its `.fp32.onnx` artifact is the model) | `MPKcsp19n-seg-coffeecups` |
+
+The Python tests also read `TEST_RESTORE_TIMEOUT` (default `1800` seconds per
+restore).
+
+The image-topics test needs a Studio server with dve-database v4.7.x or
+later; older servers ignore the topic filter. Each case creates a dataset, so
+the project needs free dataset quota.
+
+```bash
+venv/bin/python -m unittest test.test_snapshot_restore -v
+cargo test -p edgefirst-cli --test cli -- test_snapshot_restore_with_mcap_processing
+```
+
+### 3.6 Python Coverage (CI-equivalent)
 
 The CI pipeline uses `slipcover` with `xmlrunner`. To replicate the coverage
 report locally:

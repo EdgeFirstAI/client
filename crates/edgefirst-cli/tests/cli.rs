@@ -134,6 +134,63 @@ fn get_project_id_by_name(name: &str) -> Result<Option<String>, Box<dyn std::err
         .next())
 }
 
+/// Finds an available snapshot by ID or description prefix.
+///
+/// Snapshot IDs differ per server, so fixtures are found by description. The
+/// default prefixes can be overridden with an ID or another prefix.
+fn get_available_snapshot(key: &str) -> Result<Option<String>, Box<dyn std::error::Error>> {
+    if key.starts_with("ss-") {
+        return Ok(Some(key.to_string()));
+    }
+    let output = String::from_utf8(edgefirst_cmd().arg("snapshots").ok()?.stdout)?;
+    Ok(output.lines().find_map(|line| {
+        let (id, description) = line.strip_prefix('[')?.split_once("] ")?;
+        (description.starts_with(key) && line.trim_end().ends_with("(available)"))
+            .then(|| id.to_string())
+    }))
+}
+
+/// Finds a training session by exact name in the project and returns its ID
+/// with its `.fp32.onnx` artifact, or `None` when either is missing.
+fn find_session_model(
+    project_id: &str,
+    session_name: &str,
+) -> Result<Option<(String, String)>, Box<dyn std::error::Error>> {
+    let experiments =
+        String::from_utf8(edgefirst_cmd().arg("experiments").arg(project_id).ok()?.stdout)?;
+    let experiment_ids = experiments.lines().filter_map(|line| {
+        let (id, _) = line.strip_prefix('[')?.split_once(']')?;
+        Some(id.trim().to_string())
+    });
+
+    for experiment_id in experiment_ids {
+        let sessions = String::from_utf8(
+            edgefirst_cmd()
+                .args(["training-sessions", &experiment_id, "--name", session_name])
+                .ok()?
+                .stdout,
+        )?;
+        // Output: "t-xxx (status) name" followed by "    - artifact" lines.
+        let mut session_id: Option<String> = None;
+        for line in sessions.lines() {
+            if let Some(artifact) = line.trim().strip_prefix("- ") {
+                if let Some(id) = &session_id
+                    && artifact.ends_with(".fp32.onnx")
+                {
+                    return Ok(Some((id.clone(), artifact.to_string())));
+                }
+            } else {
+                session_id = line
+                    .split_once(") ")
+                    .filter(|(_, name)| *name == session_name)
+                    .and_then(|(head, _)| head.split_whitespace().next())
+                    .map(str::to_string);
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// Get dataset and its first annotation set by dataset identifier
 ///
 /// The dataset parameter can be:
@@ -245,6 +302,30 @@ fn get_dataset_and_first_annotation_set(
         .ok_or_else(|| format!("No annotation set found for dataset '{}'", dataset))?;
 
     Ok((dataset_id, annotation_set_id))
+}
+
+/// Creates an empty dataset in the project and deletes it when dropped.
+fn create_target_dataset(
+    project_id: &str,
+    name: &str,
+    description: &str,
+) -> Result<DatasetCleanup, Box<dyn std::error::Error>> {
+    let output = String::from_utf8(
+        edgefirst_cmd()
+            .arg("create-dataset")
+            .arg(project_id)
+            .arg(name)
+            .arg("--description")
+            .arg(description)
+            .ok()?
+            .stdout,
+    )?;
+    let dataset_id = output
+        .lines()
+        .find_map(|line| line.strip_prefix("Created dataset with ID: "))
+        .map(|s| s.trim().to_string())
+        .ok_or("Failed to parse dataset ID from create-dataset output")?;
+    Ok(DatasetCleanup(dataset_id))
 }
 
 fn collect_relative_file_paths(dir: &Path) -> Result<Vec<String>, std::io::Error> {
@@ -1005,6 +1086,41 @@ fn wait_for_snapshot_ready(
         std::thread::sleep(std::time::Duration::from_secs(1));
     }
     Ok(())
+}
+
+/// Restores a snapshot, waits for the task and returns the dataset ID.
+/// `TEST_RESTORE_TIMEOUT` (seconds, default 1800) bounds the wait.
+fn restore_and_wait(
+    project_id: &str,
+    snapshot_id: &str,
+    extra_args: &[&str],
+) -> Result<String, Box<dyn std::error::Error>> {
+    let timeout = env::var("TEST_RESTORE_TIMEOUT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(1800);
+    let mut cmd = edgefirst_cmd();
+    cmd.arg("restore-snapshot")
+        .arg(project_id)
+        .arg(snapshot_id)
+        .args(extra_args)
+        .arg("--monitor")
+        .timeout(std::time::Duration::from_secs(timeout));
+    let output = String::from_utf8(cmd.ok()?.stdout)?;
+    println!("{output}");
+
+    let dataset_id = output
+        .lines()
+        .find_map(|line| {
+            let rest = line.split("dataset: [").nth(1)?;
+            rest.split(']').next().map(str::to_string)
+        })
+        .ok_or("Failed to parse dataset ID from restore-snapshot output")?;
+    assert!(
+        output.contains("Task completed with status: complete"),
+        "restore task did not complete: {output}"
+    );
+    Ok(dataset_id)
 }
 
 #[test]
@@ -4926,13 +5042,6 @@ fn test_create_snapshot_from_dataset() -> Result<(), Box<dyn std::error::Error>>
 
 #[test]
 #[file_serial]
-// SNAPSHOT-RESTORE-DISABLED
-//
-// Two independent reasons, both of which must clear before this runs: the
-// server-side restore rework below, and the 4GB+ MCAP fixture it needs.
-#[ignore = "Snapshot restore disabled: the app-based create/restore rework is \
-            still being wired into the Studio API server-side. Also requires MCAP \
-            test data (4GB+) via TEST_MCAP_SNAPSHOT_ID"]
 fn test_snapshot_restore_with_mcap_processing() -> Result<(), Box<dyn std::error::Error>> {
     // This test requires an MCAP file to test autodepth and autolabel features.
     // These features only work with MCAP snapshots, not image-based snapshots.
@@ -4947,96 +5056,139 @@ fn test_snapshot_restore_with_mcap_processing() -> Result<(), Box<dyn std::error
     // - --autodepth: Generates depth maps (requires Maivin/Raivin camera data in
     //   MCAP)
 
-    let snapshot_id = env::var("TEST_MCAP_SNAPSHOT_ID")
-        .expect("TEST_MCAP_SNAPSHOT_ID must be set to run this test");
+    // 4GB+ MCAP fixture with person, truck, and car samples
+    const MCAP_SNAPSHOT_DEFAULT: &str = "unit-testing-verdin-imx8mp";
+    // 14MB Zip and Arrow fixture with coffee cup samples
+    const ZIP_ARROW_SNAPSHOT_DEFAULT: &str = "unit-testing-coffeecup-desk";
+    // Custom model trainining session on Coffee Cup for auto-annotation
+    const CUSTOM_TRAIN_SESSION: &str = "MPKcsp19n-seg-coffeecups";
+
+    let (Some(mcap_snapshot_id), Some(zip_arrow_snapshot_id)) = (
+        get_available_snapshot(MCAP_SNAPSHOT_DEFAULT)?,
+        get_available_snapshot(ZIP_ARROW_SNAPSHOT_DEFAULT)?,
+    ) else {
+        println!("This server does not contain the test snapshots");
+        return Ok(());
+    };
 
     let project_id =
         get_project_id_by_name("Unit Testing")?.expect("Unit Testing project not found");
 
     let mut datasets_to_cleanup = Vec::new();
 
-    // Test 1: Restore with autolabel
-    println!("=== STEP 1: Restore with autolabel ===");
-    let mut cmd = edgefirst_cmd();
-    cmd.arg("restore-snapshot")
-        .arg(&project_id)
-        .arg(&snapshot_id)
-        .arg("--autolabel")
-        .arg("car,person,deer");
+    // Test 1: Restore into a new dataset with YOLOx COCO autolabel (person, car,
+    // truck) and depth generation. Setting FPS to 1 to reduce time to process.
+    // `edgefirst-client restore-snapshot <project_id> <snapshot-id> \
+    //                                    --dataset-name "Dataset Name" \
+    //                                    --dataset-description "Dataset Description" \
+    //                                    --autolabel person,car,truck --autodepth \
+    //                                    --fps 1`
+    println!("=== STEP 1: Restore with autolabel + autodepth ===");
+    let dataset_id = restore_and_wait(
+        &project_id,
+        &mcap_snapshot_id,
+        &[
+            "--autolabel",
+            "person,car,truck",
+            "--autodepth",
+            "--dataset-name",
+            "restore-snapshot-test-1",
+            "--dataset-description",
+            "Autolabel with 'person', 'car', and 'truck' classes and autodepth",
+            "--fps",
+            "1",
+        ],
+    )?;
+    datasets_to_cleanup.push(DatasetCleanup(dataset_id.clone()));
+    println!("✓ Created dataset with autolabel: {}", dataset_id);
 
-    let output = cmd.ok()?.stdout;
-    let output_str = String::from_utf8(output)?;
-    println!("Autolabel restore output:\n{}", output_str);
-
-    if let Some(dataset_id) = output_str.lines().find_map(|line| {
-        if line.contains("ds-")
-            && let Some(start) = line.find("[ds-")
-        {
-            let rest = &line[start + 1..];
-            rest.find(']').map(|end| rest[..end].to_string())
-        } else {
-            None
-        }
-    }) {
+    // Test 2: Restore into an existing dataset and upload existing MCAP detections
+    // into the dataset. Set the preferred-topic to /lidar/points and set FPS
+    // to 1 to reduce time to process.
+    // `edgefirst-client create-dataset <project_id> "Dataset Name"`
+    // `edgefirst-client restore-snapshot <project_id> <snapshot-id> \
+    //                                    --dataset-id <existing_dataset_id> \
+    //                                    --preferred-topic /lidar/points --fps 1`
+    println!("=== STEP 2: Restore into existing dataset with MCAP detections ===");
+    let target = create_target_dataset(
+        &project_id,
+        "restore-snapshot-test-2",
+        "Restore into an existing dataset with MCAP detections and preferred_topic set to /lidar/points",
+    )?;
+    let dataset_id = restore_and_wait(
+        &project_id,
+        &mcap_snapshot_id,
+        &[
+            "--dataset-id",
+            &target.0,
+            "--preferred-topic",
+            "/lidar/points",
+            "--fps",
+            "1",
+        ],
+    )?;
+    assert_eq!(dataset_id, target.0, "restore must fill the given dataset");
+    datasets_to_cleanup.push(DatasetCleanup(dataset_id.clone()));
+    println!("✓ Restored into existing dataset with MCAP detections: {}", dataset_id);
+    
+    // Test 3: Restore into a new dataset with only image topics and 
+    // setting FPS to 1 to reduce processing time.
+    // `edgefirst-client restore-snapshot <project_id> <snapshot_id> \
+    //                                    --dataset-name "Dataset Name" \
+    //                                    --dataset-description "Dataset Description" \
+    //                                    --topics camera_jpeg,camera_h264 \
+    //                                    --fps 1`
+    println!("=== STEP 3: Restore into a new dataset with only image topics ===");
+    let dataset_id = restore_and_wait(
+        &project_id,
+        &mcap_snapshot_id,
+        &[
+            "--topics",
+            "camera_jpeg,camera_h264",         
+            "--dataset-name",
+            "restore-snapshot-test-3",
+            "--dataset-description",
+            "Dataset with only image topics",
+            "--fps",
+            "1",
+        ],
+    )?;
+    datasets_to_cleanup.push(DatasetCleanup(dataset_id.clone()));
+    println!("✓ Restored into new dataset with only image topics: {}", dataset_id);
+   
+    // Test 4: Restore into an existing dataset with custom model detections
+    // trained on Coffee Cup. Uses the .fp32.onnx artifact of an existing training
+    // session and is skipped when the server does not have it.
+    // `edgefirst-client create-dataset <project_id> "Dataset Name"`
+    // `edgefirst-client training-sessions <experiment_id> --name MPKcsp19n-seg-coffeecups`
+    // `edgefirst-client restore-snapshot <project_id> <snapshot-id> \
+    //                                    --dataset-id <existing_dataset_id> \
+    //                                    --train-session-id t-<id> \
+    //                                    --model-artifact <model>.fp32.onnx`
+    println!("=== STEP 4: Restore into an existing dataset with custom model detections ===");
+    if let Some((session_id, model_artifact)) = find_session_model(&project_id, CUSTOM_TRAIN_SESSION)? {
+        let target = create_target_dataset(
+            &project_id,
+            "restore-snapshot-test-4",
+            "Restore into an existing dataset with custom model detections trained on Coffee Cup",
+        )?;
+        let dataset_id = restore_and_wait(
+            &project_id,
+            &zip_arrow_snapshot_id,
+            &[
+                "--dataset-id",
+                &target.0,
+                "--train-session-id",
+                &session_id,
+                "--model-artifact",
+                &model_artifact,
+            ],
+        )?;
+        assert_eq!(dataset_id, target.0, "restore must fill the given dataset");
         datasets_to_cleanup.push(DatasetCleanup(dataset_id.clone()));
-        println!("✓ Created dataset with autolabel: {}", dataset_id);
-    }
-
-    // Test 2: Restore with autodepth (requires Maivin/Raivin camera)
-    println!("\n=== STEP 2: Restore with autodepth ===");
-    let mut cmd = edgefirst_cmd();
-    cmd.arg("restore-snapshot")
-        .arg(&project_id)
-        .arg(&snapshot_id)
-        .arg("--autodepth");
-
-    let output = cmd.ok()?.stdout;
-    let output_str = String::from_utf8(output)?;
-    println!("Autodepth restore output:\n{}", output_str);
-
-    if let Some(dataset_id) = output_str.lines().find_map(|line| {
-        if line.contains("ds-")
-            && let Some(start) = line.find("[ds-")
-        {
-            let rest = &line[start + 1..];
-            rest.find(']').map(|end| rest[..end].to_string())
-        } else {
-            None
-        }
-    }) {
-        datasets_to_cleanup.push(DatasetCleanup(dataset_id.clone()));
-        println!("✓ Created dataset with autodepth: {}", dataset_id);
-    }
-
-    // Test 3: Restore with both autolabel and autodepth
-    println!("\n=== STEP 3: Restore with autolabel + autodepth ===");
-    let mut cmd = edgefirst_cmd();
-    cmd.arg("restore-snapshot")
-        .arg(&project_id)
-        .arg(&snapshot_id)
-        .arg("--autolabel")
-        .arg("car,person")
-        .arg("--autodepth");
-
-    let output = cmd.ok()?.stdout;
-    let output_str = String::from_utf8(output)?;
-    println!("Combined restore output:\n{}", output_str);
-
-    if let Some(dataset_id) = output_str.lines().find_map(|line| {
-        if line.contains("ds-")
-            && let Some(start) = line.find("[ds-")
-        {
-            let rest = &line[start + 1..];
-            rest.find(']').map(|end| rest[..end].to_string())
-        } else {
-            None
-        }
-    }) {
-        datasets_to_cleanup.push(DatasetCleanup(dataset_id.clone()));
-        println!(
-            "✓ Created dataset with autolabel + autodepth: {}",
-            dataset_id
-        );
+        println!("✓ Restored into existing dataset with custom Coffee Cup model detections: {}", dataset_id);
+    } else {
+        println!("Training session '{CUSTOM_TRAIN_SESSION}' with a .fp32.onnx artifact not found, skipping step 4");
     }
 
     // Cleanup
