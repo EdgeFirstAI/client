@@ -1041,6 +1041,9 @@ Restore a snapshot to a dataset in a project. Supports MCAP uploads with optiona
 **\--dataset-id** *DATASET_ID*
 :   Existing destination dataset ID to import into (format: **ds-xxx**), instead of creating a new dataset.
 
+**\--annotation-set-id** *ANNOTATION_SET_ID*
+:   Existing annotation set of **\--dataset-id** to import into (format: **as-xxx**). Requires **\--dataset-id**. When omitted, a new annotation set is created in the dataset; no existing set is picked automatically.
+
 **\--dataset-name** *DATASET_NAME*
 :   Custom name for the restored dataset.
 

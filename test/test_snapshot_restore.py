@@ -93,9 +93,11 @@ class TestSnapshotRestore(unittest.TestCase):
         )
 
     def create_dataset(self, name):
+        """Create a dataset with an annotation set; return both IDs."""
         dataset_id = self.client.create_dataset(self.project_id, name)
         self.track(dataset_id)
-        return dataset_id
+        annotation_set_id = self.client.create_annotation_set(dataset_id, name)
+        return dataset_id, annotation_set_id
 
     def track(self, dataset_id):
         """Record a dataset for cleanup, once."""
@@ -108,7 +110,7 @@ class TestSnapshotRestore(unittest.TestCase):
         deadline = time.monotonic() + RESTORE_TIMEOUT
         status = ""
         while time.monotonic() < deadline:
-            status = self.client.task_info(task_id).status.lower()
+            status = (self.client.task_info(task_id).status or "").lower()
             if status in TERMINAL_STATUSES:
                 break
             time.sleep(POLL_INTERVAL)
@@ -218,10 +220,11 @@ class TestSnapshotRestore(unittest.TestCase):
 
     def test_2_restore_existing_dataset_with_preferred_topic(self):
         snapshot_id = self.find_snapshot(MCAP_SNAPSHOT_DEFAULT)
-        dataset_id = self.create_dataset("restore-snapshot-test-2")
+        dataset_id, annotation_set_id = self.create_dataset("restore-snapshot-test-2")
         self.restore(
             snapshot_id,
             dataset_id=dataset_id,
+            annotation_set_id=annotation_set_id,
             preferred_topic="/lidar/points",
             fps=1,
         )
@@ -270,10 +273,11 @@ class TestSnapshotRestore(unittest.TestCase):
     def test_4_restore_with_custom_model(self):
         snapshot_id = self.find_snapshot(ZIP_ARROW_SNAPSHOT_DEFAULT)
         session_id, model_artifact = self.find_session_model()
-        dataset_id = self.create_dataset("restore-snapshot-test-4")
+        dataset_id, annotation_set_id = self.create_dataset("restore-snapshot-test-4")
         self.restore(
             snapshot_id,
             dataset_id=dataset_id,
+            annotation_set_id=annotation_set_id,
             train_session_id=session_id,
             model_artifact=model_artifact,
         )

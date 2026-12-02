@@ -753,6 +753,11 @@ enum Command {
         #[clap(long)]
         dataset_id: Option<String>,
 
+        /// Existing annotation set of --dataset-id to import into (default: a
+        /// new annotation set is created)
+        #[clap(long, requires = "dataset_id")]
+        annotation_set_id: Option<String>,
+
         /// Custom name for a new dataset
         #[clap(long)]
         dataset_name: Option<String>,
@@ -5291,6 +5296,7 @@ struct RestoreSnapshotParams {
     model_artifact: Option<String>,
     autodepth: bool,
     dataset_id: Option<String>,
+    annotation_set_id: Option<String>,
     dataset_name: Option<String>,
     dataset_description: Option<String>,
     monitor: bool,
@@ -5306,15 +5312,11 @@ async fn handle_restore_snapshot(
         .as_deref()
         .map(DatasetID::try_from)
         .transpose()?;
-    // Without an annotation set the server creates one.
-    let annotation_set_id = match dataset_id {
-        Some(dataset_id) => client
-            .annotation_sets(dataset_id, None)
-            .await?
-            .first()
-            .map(|set| set.id()),
-        None => None,
-    };
+    let annotation_set_id = params
+        .annotation_set_id
+        .as_deref()
+        .map(AnnotationSetID::try_from)
+        .transpose()?;
     let train_session_id = params
         .train_session_id
         .as_deref()
@@ -7680,6 +7682,7 @@ async fn main() -> Result<(), Error> {
             model_artifact,
             autodepth,
             dataset_id,
+            annotation_set_id,
             dataset_name,
             dataset_description,
             monitor,
@@ -7697,6 +7700,7 @@ async fn main() -> Result<(), Error> {
                     model_artifact,
                     autodepth,
                     dataset_id,
+                    annotation_set_id,
                     dataset_name,
                     dataset_description,
                     monitor,
@@ -9787,6 +9791,161 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(requests_for(&server, "version.tag.create").await.len(), 0);
+        }
+
+        #[test]
+        fn restore_snapshot_flag_relationships() {
+            let base = ["restore-snapshot", "p-1", "ss-1"];
+            assert!(parse(&base).is_ok());
+            // An annotation set only makes sense inside an existing dataset.
+            assert!(parse(&[&base[..], &["--annotation-set-id", "as-1"]].concat()).is_err());
+            assert!(
+                parse(
+                    &[
+                        &base[..],
+                        &["--dataset-id", "ds-1", "--annotation-set-id", "as-1"]
+                    ]
+                    .concat()
+                )
+                .is_ok()
+            );
+            // A custom model needs its artifact, and excludes COCO autolabel.
+            assert!(parse(&[&base[..], &["--train-session-id", "t-1"]].concat()).is_err());
+            assert!(parse(&[&base[..], &["--model-artifact", "m.onnx"]].concat()).is_err());
+            assert!(
+                parse(
+                    &[
+                        &base[..],
+                        &["--train-session-id", "t-1", "--model-artifact", "m.onnx"]
+                    ]
+                    .concat()
+                )
+                .is_ok()
+            );
+            assert!(
+                parse(
+                    &[
+                        &base[..],
+                        &[
+                            "--train-session-id",
+                            "t-1",
+                            "--model-artifact",
+                            "m.onnx",
+                            "--autolabel",
+                            "person"
+                        ]
+                    ]
+                    .concat()
+                )
+                .is_err()
+            );
+        }
+
+        fn restore_params() -> RestoreSnapshotParams {
+            RestoreSnapshotParams {
+                project_id: "p-1".into(),
+                snapshot_id: "ss-10".into(),
+                topics: vec![],
+                preferred_topic: None,
+                fps: None,
+                autolabel: vec![],
+                train_session_id: None,
+                model_artifact: None,
+                autodepth: false,
+                dataset_id: None,
+                annotation_set_id: None,
+                dataset_name: None,
+                dataset_description: None,
+                monitor: false,
+            }
+        }
+
+        fn restore_result_body(task_id: Option<u64>) -> serde_json::Value {
+            let mut result = json!({
+                "id": 0x10, "description": "mcap", "dataset_name": "restored",
+                "dataset_id": 0x20, "annotation_set_id": 0x30
+            });
+            if let Some(task_id) = task_id {
+                result["task_id"] = json!(task_id);
+            }
+            rpc_result(result)
+        }
+
+        #[tokio::test]
+        async fn restore_snapshot_forwards_destination_and_model_options() {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/api"))
+                .and(body_partial_json(json!({"method": "snapshots.restore"})))
+                .respond_with(ResponseTemplate::new(200).set_body_json(restore_result_body(None)))
+                .mount(&server)
+                .await;
+
+            let client = client_for(&server.uri());
+            let mut params = restore_params();
+            params.topics = vec!["camera_jpeg".into()];
+            params.preferred_topic = Some("/camera".into());
+            params.fps = Some(5);
+            params.train_session_id = Some("t-40".into());
+            params.model_artifact = Some("m.onnx".into());
+            params.dataset_id = Some("ds-20".into());
+            params.annotation_set_id = Some("as-30".into());
+            params.dataset_name = Some("restored".into());
+            params.monitor = true;
+            handle_restore_snapshot(&client, params).await.unwrap();
+
+            let sent = requests_for(&server, "snapshots.restore").await;
+            assert_eq!(sent.len(), 1);
+            let p = &sent[0]["params"];
+            assert_eq!(p["project_id"], 1);
+            assert_eq!(p["snapshot_id"], 0x10);
+            assert_eq!(p["enabled_topics"], json!(["camera_jpeg"]));
+            assert_eq!(p["preferred_topic"], "/camera");
+            assert_eq!(p["fps"], 5);
+            assert_eq!(p["train_session_id"], 0x40);
+            assert_eq!(p["artifact"], "m.onnx");
+            assert_eq!(p["dataset_id"], 0x20);
+            assert_eq!(p["annotation_set_id"], 0x30);
+            assert_eq!(p["dataset_name"], "restored");
+            assert_eq!(p["agtg_pipeline"], true);
+        }
+
+        #[tokio::test]
+        async fn restore_snapshot_drops_empty_preferred_topic() {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/api"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(restore_result_body(None)))
+                .mount(&server)
+                .await;
+
+            let client = client_for(&server.uri());
+            let mut params = restore_params();
+            params.preferred_topic = Some(String::new());
+            handle_restore_snapshot(&client, params).await.unwrap();
+
+            let sent = requests_for(&server, "snapshots.restore").await;
+            assert!(sent[0]["params"].get("preferred_topic").is_none());
+            assert!(sent[0]["params"].get("annotation_set_id").is_none());
+        }
+
+        #[tokio::test]
+        async fn restore_snapshot_rejects_malformed_ids_before_any_request() {
+            let server = MockServer::start().await;
+            let client = client_for(&server.uri());
+            let bad: [fn(&mut RestoreSnapshotParams); 4] = [
+                |p| p.snapshot_id = "bogus".into(),
+                |p| p.dataset_id = Some("bogus".into()),
+                |p| p.annotation_set_id = Some("bogus".into()),
+                |p| p.train_session_id = Some("bogus".into()),
+            ];
+            for mutate in bad {
+                let mut params = restore_params();
+                mutate(&mut params);
+                let err = handle_restore_snapshot(&client, params).await.unwrap_err();
+                assert!(matches!(&err, Error::InvalidParameters(_)), "{err}");
+            }
+            assert!(server.received_requests().await.unwrap().is_empty());
         }
 
         #[test]

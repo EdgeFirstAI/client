@@ -8126,7 +8126,8 @@ class Client:
             dataset_id (Optional[DatasetUID]): Existing dataset to import
                 into instead of creating a new one.
             annotation_set_id (Optional[AnnotationSetUID]): Existing
-                annotation set to import into.
+                annotation set of ``dataset_id`` to import into. When omitted,
+                the server creates a new annotation set.
             dataset_name (Optional[str]): Optional custom name for a new dataset.
             dataset_description (Optional[str]): Optional new dataset description.
 

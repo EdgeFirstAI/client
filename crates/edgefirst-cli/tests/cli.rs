@@ -309,12 +309,13 @@ fn get_dataset_and_first_annotation_set(
     Ok((dataset_id, annotation_set_id))
 }
 
-/// Creates an empty dataset in the project and deletes it when dropped.
+/// Creates a dataset with an annotation set in the project; the dataset is
+/// deleted when the returned guard is dropped.
 fn create_target_dataset(
     project_id: &str,
     name: &str,
     description: &str,
-) -> Result<DatasetCleanup, Box<dyn std::error::Error>> {
+) -> Result<(DatasetCleanup, String), Box<dyn std::error::Error>> {
     let output = String::from_utf8(
         edgefirst_cmd()
             .arg("create-dataset")
@@ -330,7 +331,22 @@ fn create_target_dataset(
         .find_map(|line| line.strip_prefix("Created dataset with ID: "))
         .map(|s| s.trim().to_string())
         .ok_or("Failed to parse dataset ID from create-dataset output")?;
-    Ok(DatasetCleanup(dataset_id))
+    let dataset = DatasetCleanup(dataset_id);
+
+    let output = String::from_utf8(
+        edgefirst_cmd()
+            .arg("create-annotation-set")
+            .arg(&dataset.0)
+            .arg(name)
+            .ok()?
+            .stdout,
+    )?;
+    let annotation_set_id = output
+        .lines()
+        .find_map(|line| line.strip_prefix("Created annotation set with ID: "))
+        .map(|s| s.trim().to_string())
+        .ok_or("Failed to parse annotation set ID from create-annotation-set output")?;
+    Ok((dataset, annotation_set_id))
 }
 
 fn collect_relative_file_paths(dir: &Path) -> Result<Vec<String>, std::io::Error> {
@@ -1093,34 +1109,53 @@ fn wait_for_snapshot_ready(
     Ok(())
 }
 
-/// Restores a snapshot, waits for the task and returns the dataset ID.
-/// `TEST_RESTORE_TIMEOUT` (seconds, default 1800) bounds the wait.
+/// Starts a restore, registers its dataset for cleanup, then waits for the
+/// task and returns the dataset ID. `TEST_RESTORE_TIMEOUT` (seconds, default
+/// 1800) bounds the wait.
 fn restore_and_wait(
     project_id: &str,
     snapshot_id: &str,
     extra_args: &[&str],
+    cleanup: &mut Vec<DatasetCleanup>,
 ) -> Result<String, Box<dyn std::error::Error>> {
     let timeout = env::var("TEST_RESTORE_TIMEOUT")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(1800);
-    let mut cmd = edgefirst_cmd();
-    cmd.arg("restore-snapshot")
-        .arg(project_id)
-        .arg(snapshot_id)
-        .args(extra_args)
-        .arg("--monitor")
-        .timeout(std::time::Duration::from_secs(timeout));
-    let output = String::from_utf8(cmd.ok()?.stdout)?;
+    let output = String::from_utf8(
+        edgefirst_cmd()
+            .arg("restore-snapshot")
+            .arg(project_id)
+            .arg(snapshot_id)
+            .args(extra_args)
+            .ok()?
+            .stdout,
+    )?;
     println!("{output}");
 
-    let dataset_id = output
-        .lines()
-        .find_map(|line| {
-            let rest = line.split("dataset: [").nth(1)?;
+    let bracketed = |marker: &str| {
+        output.lines().find_map(|line| {
+            let rest = line.split(marker).nth(1)?;
             rest.split(']').next().map(str::to_string)
         })
-        .ok_or("Failed to parse dataset ID from restore-snapshot output")?;
+    };
+    let dataset_id =
+        bracketed("dataset: [").ok_or("Failed to parse dataset ID from restore-snapshot output")?;
+    // Guard the dataset before waiting so a failed or timed-out task still cleans up.
+    cleanup.push(DatasetCleanup(dataset_id.clone()));
+    let task_id =
+        bracketed("Task: [").ok_or("Failed to parse task ID from restore-snapshot output")?;
+
+    let output = String::from_utf8(
+        edgefirst_cmd()
+            .arg("task")
+            .arg(&task_id)
+            .arg("--monitor")
+            .timeout(std::time::Duration::from_secs(timeout))
+            .ok()?
+            .stdout,
+    )?;
+    println!("{output}");
     assert!(
         output.contains("Task completed with status: complete"),
         "restore task did not complete: {output}"
@@ -5207,8 +5242,8 @@ fn test_snapshot_restore_with_mcap_processing() -> Result<(), Box<dyn std::error
             "--fps",
             "1",
         ],
+        &mut datasets_to_cleanup,
     )?;
-    datasets_to_cleanup.push(DatasetCleanup(dataset_id.clone()));
     let contents = dataset_contents(&dataset_id)?;
     for label in ["person", "car", "truck"] {
         assert!(
@@ -5243,9 +5278,10 @@ fn test_snapshot_restore_with_mcap_processing() -> Result<(), Box<dyn std::error
     // `edgefirst-client create-dataset <project_id> "Dataset Name"`
     // `edgefirst-client restore-snapshot <project_id> <snapshot-id> \
     //                                    --dataset-id <existing_dataset_id> \
+    //                                    --annotation-set-id <annotation_set_id> \
     //                                    --preferred-topic /lidar/points --fps 1`
     println!("=== STEP 2: Restore into existing dataset with MCAP detections ===");
-    let target = create_target_dataset(
+    let (target, annotation_set_id) = create_target_dataset(
         &project_id,
         "restore-snapshot-test-2",
         "Restore into an existing dataset with MCAP detections and preferred_topic set to /lidar/points",
@@ -5256,18 +5292,20 @@ fn test_snapshot_restore_with_mcap_processing() -> Result<(), Box<dyn std::error
         &[
             "--dataset-id",
             &target.0,
+            "--annotation-set-id",
+            &annotation_set_id,
             "--preferred-topic",
             "/lidar/points",
             "--fps",
             "1",
         ],
+        &mut datasets_to_cleanup,
     )?;
     assert_eq!(
         dataset_id, target.0,
         "step 2: restore created dataset {dataset_id} instead of filling the requested {}",
         target.0
     );
-    datasets_to_cleanup.push(DatasetCleanup(dataset_id.clone()));
     let contents = dataset_contents(&dataset_id)?;
     assert!(
         contents.box2d_labels.contains("person"),
@@ -5301,8 +5339,8 @@ fn test_snapshot_restore_with_mcap_processing() -> Result<(), Box<dyn std::error
             "--fps",
             "1",
         ],
+        &mut datasets_to_cleanup,
     )?;
-    datasets_to_cleanup.push(DatasetCleanup(dataset_id.clone()));
     let contents = dataset_contents(&dataset_id)?;
     assert!(
         contents.image_samples > 0,
@@ -5332,13 +5370,14 @@ fn test_snapshot_restore_with_mcap_processing() -> Result<(), Box<dyn std::error
     // `edgefirst-client training-sessions <experiment_id> --name MPKcsp19n-seg-coffeecups`
     // `edgefirst-client restore-snapshot <project_id> <snapshot-id> \
     //                                    --dataset-id <existing_dataset_id> \
+    //                                    --annotation-set-id <annotation_set_id> \
     //                                    --train-session-id t-<id> \
     //                                    --model-artifact <model>.fp32.onnx`
     println!("=== STEP 4: Restore into an existing dataset with custom model detections ===");
     if let Some((session_id, model_artifact)) =
         find_session_model(&project_id, CUSTOM_TRAIN_SESSION)?
     {
-        let target = create_target_dataset(
+        let (target, annotation_set_id) = create_target_dataset(
             &project_id,
             "restore-snapshot-test-4",
             "Restore into an existing dataset with custom model detections trained on Coffee Cup",
@@ -5349,18 +5388,20 @@ fn test_snapshot_restore_with_mcap_processing() -> Result<(), Box<dyn std::error
             &[
                 "--dataset-id",
                 &target.0,
+                "--annotation-set-id",
+                &annotation_set_id,
                 "--train-session-id",
                 &session_id,
                 "--model-artifact",
                 &model_artifact,
             ],
+            &mut datasets_to_cleanup,
         )?;
         assert_eq!(
             dataset_id, target.0,
             "step 4: restore created dataset {dataset_id} instead of filling the requested {}",
             target.0
         );
-        datasets_to_cleanup.push(DatasetCleanup(dataset_id.clone()));
         let contents = dataset_contents(&dataset_id)?;
         assert!(
             contents.box2d_labels.contains("coffeecup"),
