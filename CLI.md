@@ -1020,11 +1020,29 @@ Restore a snapshot to a dataset in a project. Supports MCAP uploads with optiona
 **\--topics** *TOPICS*
 :   MCAP topics to include (comma-separated). Empty means all topics.
 
+**\--preferred-topic** *PREFERRED_TOPIC*
+:   The main MCAP topic that drives the output. One sample is written for each kept message on this topic, and the nearest messages from the other topics (radar, lidar, IMU, GPS, boxes) are attached to it. The FPS setting decimates this topic only. Defaults to the H.264 topic, then the JPEG topic, then the topic with the most messages. Fails with `PreferredTopicNotFound` if the topic is not in the MCAP.
+
+**\--fps** *FPS*
+:   The MCAP FPS to import. Defaults to the FPS recorded in the MCAP.
+
 **\--autolabel** *AUTOLABEL*
-:   Object labels for AGTG auto-annotation (comma-separated, e.g. `person,car`). Empty means no AGTG. Requires compatible sensor data and trained models.
+:   COCO labels to auto-annotate (comma-separated, e.g. `person,car`). Omit to import MCAP detections, if any. Requires compatible sensor data.
+
+**\--train-session-id** *TRAIN_SESSION_ID*
+:   Training session (format: **t-xxx**) whose model auto-annotates the import. Requires **\--model-artifact** and cannot be combined with **\--autolabel**.
+
+**\--model-artifact** *MODEL_ARTIFACT*
+:   ONNX artifact of the training session to deploy for auto-annotation (see `training-session --artifacts`). Requires **\--train-session-id**.
 
 **\--autodepth**
 :   Generate depth maps. Maivin/Raivin cameras only.
+
+**\--dataset-id** *DATASET_ID*
+:   Existing destination dataset ID to import into (format: **ds-xxx**), instead of creating a new dataset.
+
+**\--annotation-set-id** *ANNOTATION_SET_ID*
+:   Existing annotation set of **\--dataset-id** to import into (format: **as-xxx**). Requires **\--dataset-id**. When omitted, a new annotation set is created in the dataset; no existing set is picked automatically.
 
 **\--dataset-name** *DATASET_NAME*
 :   Custom name for the restored dataset.

@@ -4995,21 +4995,48 @@ impl Snapshot {
     /// Args:
     ///     project_id: The project ID to restore into (ProjectID or string like ``"proj-xxx"``)
     ///     topics: List of MCAP topics to include in the restored dataset
-    ///     autolabel: List of autolabel pipeline names to run (empty list to skip)
+    ///     preferred_topic: Optional MCAP topic to use as the main image topic
+    ///     fps: MCAP FPS to import (default 1; None uses the recorded FPS)
+    ///     autolabel: List of autolabel pipeline COCO names to run (empty list to skip)
+    ///     train_session_id: Optional training session whose model auto-annotates
+    ///         the import (requires ``model_artifact``; overrides ``autolabel``)
+    ///     model_artifact: ONNX artifact name of ``train_session_id``
     ///     autodepth: Whether to run the autodepth pipeline
+    ///     dataset_id: Optional existing dataset to import into
+    ///     annotation_set_id: Optional existing annotation set to import into
     ///     dataset_name: Optional name for the created dataset
     ///     dataset_description: Optional description for the created dataset
     ///
     /// Returns:
     ///     :class:`SnapshotRestoreResult` with the new dataset and task IDs
-    #[pyo3(signature = (project_id, topics, autolabel, autodepth, dataset_name=None, dataset_description=None))]
+    #[pyo3(signature = (
+        project_id,
+        topics=Vec::new(),
+        preferred_topic=None,
+        fps=Some(1),
+        autolabel=Vec::new(),
+        train_session_id=None,
+        model_artifact=None,
+        autodepth=false,
+        dataset_id=None,
+        annotation_set_id=None,
+        dataset_name=None,
+        dataset_description=None,
+    ))]
+    #[allow(clippy::too_many_arguments)]
     #[tokio_wrap::sync]
     pub fn restore<'py>(
         &self,
         project_id: Bound<'py, PyAny>,
         topics: Vec<String>,
+        preferred_topic: Option<String>,
+        fps: Option<u64>,
         autolabel: Vec<String>,
+        train_session_id: Option<Bound<'py, PyAny>>,
+        model_artifact: Option<String>,
         autodepth: bool,
+        dataset_id: Option<Bound<'py, PyAny>>,
+        annotation_set_id: Option<Bound<'py, PyAny>>,
         dataset_name: Option<String>,
         dataset_description: Option<String>,
     ) -> Result<SnapshotRestoreResult, Error> {
@@ -5020,14 +5047,32 @@ impl Snapshot {
             )
         })?;
         let project_id: ProjectID = project_id.try_into()?;
+        let train_session_id = match train_session_id {
+            Some(v) => Some(TrainingSessionID::try_from(v)?.0),
+            None => None,
+        };
+        let dataset_id = match dataset_id {
+            Some(v) => Some(DatasetID::try_from(v)?.0),
+            None => None,
+        };
+        let annotation_set_id = match annotation_set_id {
+            Some(v) => Some(AnnotationSetID::try_from(v)?.0),
+            None => None,
+        };
         Ok(SnapshotRestoreResult(
             client_ref
                 .restore_snapshot(
                     project_id.0,
                     self.inner.id(),
                     &topics,
+                    preferred_topic.as_deref(),
+                    fps,
                     &autolabel,
+                    train_session_id,
+                    model_artifact.as_deref(),
                     autodepth,
+                    dataset_id,
+                    annotation_set_id,
                     dataset_name.as_deref(),
                     dataset_description.as_deref(),
                 )
@@ -8613,27 +8658,67 @@ impl Client {
         }
     }
 
+    #[pyo3(signature = (
+        project_id,
+        snapshot_id,
+        topics=Vec::new(),
+        preferred_topic=None,
+        fps=Some(1),
+        autolabel=Vec::new(),
+        train_session_id=None,
+        model_artifact=None,
+        autodepth=false,
+        dataset_id=None,
+        annotation_set_id=None,
+        dataset_name=None,
+        dataset_description=None,
+    ))]
+    #[allow(clippy::too_many_arguments)]
     #[tokio_wrap::sync]
     pub fn restore_snapshot<'py>(
         &self,
         project_id: Bound<'py, PyAny>,
         snapshot_id: Bound<'py, PyAny>,
         topics: Vec<String>,
+        preferred_topic: Option<String>,
+        fps: Option<u64>,
         autolabel: Vec<String>,
+        train_session_id: Option<Bound<'py, PyAny>>,
+        model_artifact: Option<String>,
         autodepth: bool,
+        dataset_id: Option<Bound<'py, PyAny>>,
+        annotation_set_id: Option<Bound<'py, PyAny>>,
         dataset_name: Option<String>,
         dataset_description: Option<String>,
     ) -> Result<SnapshotRestoreResult, Error> {
         let project_id: ProjectID = project_id.try_into()?;
         let snapshot_id: SnapshotID = snapshot_id.try_into()?;
+        let train_session_id = match train_session_id {
+            Some(v) => Some(TrainingSessionID::try_from(v)?.0),
+            None => None,
+        };
+        let dataset_id = match dataset_id {
+            Some(v) => Some(DatasetID::try_from(v)?.0),
+            None => None,
+        };
+        let annotation_set_id = match annotation_set_id {
+            Some(v) => Some(AnnotationSetID::try_from(v)?.0),
+            None => None,
+        };
         Ok(SnapshotRestoreResult(
             self.0
                 .restore_snapshot(
                     project_id.0,
                     snapshot_id.0,
                     &topics,
+                    preferred_topic.as_deref(),
+                    fps,
                     &autolabel,
+                    train_session_id,
+                    model_artifact.as_deref(),
                     autodepth,
+                    dataset_id,
+                    annotation_set_id,
                     dataset_name.as_deref(),
                     dataset_description.as_deref(),
                 )

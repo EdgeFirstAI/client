@@ -38,7 +38,6 @@ snapshots.create_upload_url_multipart
 snapshots.delete
 snapshots.get
 snapshots.list
-snapshots.restore
 snapshots.update
 status.stages
 status.update

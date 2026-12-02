@@ -49,9 +49,12 @@ def get_client():
     server = environ.get("STUDIO_SERVER")
 
     if token:
-        return Client(token=token)
+        return Client().with_token(token)
     elif username and password:
-        return Client(username=username, password=password, server=server)
+        client = Client()
+        if server:
+            client = client.with_server(server)
+        return client.with_login(username, password)
     else:
         raise RuntimeError(
             "No authentication credentials found. Set STUDIO_TOKEN or "

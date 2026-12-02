@@ -120,6 +120,36 @@ async fn mock_task_info(server: &MockServer, id: u64) -> edgefirst_client::TaskI
         .expect("task_info via mock")
 }
 
+#[tokio::test]
+async fn task_info_exposes_failure_message_and_errors() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api"))
+        .and(rpc_method_body("task.get"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(rpc_result(json!({
+            "id": 0x42,
+            "type": "importer",
+            "status": "error",
+            "message": "Failed to import dataset",
+            "error_messages": ["first error", "second error"],
+        }))))
+        .mount(&server)
+        .await;
+
+    let task = client_for(&server.uri())
+        .task_info(TaskID::from(0x42u64))
+        .await
+        .expect("task_info");
+    assert_eq!(task.message().as_deref(), Some("Failed to import dataset"));
+    assert_eq!(task.error_messages(), ["first error", "second error"]);
+
+    // The fields are optional and null-able on the wire.
+    let server = MockServer::start().await;
+    let task = mock_task_info(&server, 0x43).await;
+    assert!(task.message().is_none());
+    assert!(task.error_messages().is_empty());
+}
+
 async fn mock_validation_session(
     server: &MockServer,
     id: u64,
@@ -5200,6 +5230,204 @@ async fn set_samples_group_reports_unsupported_server() {
     assert!(
         matches!(&err, Error::RpcError(10, m)
             if m == "samples.set_group is not supported by this Studio server; it needs updating"),
+        "{err:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// snapshots.restore
+// ---------------------------------------------------------------------------
+
+fn restore_result(task_id: Option<u64>) -> serde_json::Value {
+    let mut result = json!({
+        "id": 0x10,
+        "description": "mcap",
+        "dataset_name": "restored",
+        "dataset_id": 0x20,
+        "annotation_set_id": 0x30,
+    });
+    if let Some(task_id) = task_id {
+        result["task_id"] = json!(task_id);
+    }
+    rpc_result(result)
+}
+
+#[tokio::test]
+async fn restore_snapshot_sends_every_option() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/api"))
+        .and(body_partial_json(json!({
+            "method": "snapshots.restore",
+            "params": {
+                "project_id": 0x1,
+                "snapshot_id": 0x10,
+                "fps": 2,
+                "enabled_topics": ["camera_jpeg"],
+                "preferred_topic": "/lidar/points",
+                "label_names": ["person"],
+                "train_session_id": 0x40,
+                "artifact": "model.fp32.onnx",
+                "depth_gen": true,
+                "agtg_pipeline": true,
+                "dataset_id": 0x20,
+                "annotation_set_id": 0x30,
+                "dataset_name": "restored",
+                "dataset_description": "restored from mcap"
+            }
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(restore_result(Some(0x99))))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client_for(&server.uri());
+    let result = client
+        .restore_snapshot(
+            ProjectID::from(1u64),
+            edgefirst_client::SnapshotID::from(0x10u64),
+            &["camera_jpeg".to_string()],
+            Some("/lidar/points"),
+            Some(2),
+            &["person".to_string()],
+            Some(TrainingSessionID::from(0x40u64)),
+            Some("model.fp32.onnx"),
+            true,
+            Some(DatasetID::from(0x20u64)),
+            Some(AnnotationSetID::from(0x30u64)),
+            Some("restored"),
+            Some("restored from mcap"),
+        )
+        .await
+        .expect("snapshots.restore");
+    assert_eq!(result.dataset_id, DatasetID::from(0x20u64));
+    assert_eq!(result.annotation_set_id, AnnotationSetID::from(0x30u64));
+    assert_eq!(result.task_id, Some(TaskID::from(0x99u64)));
+}
+
+#[tokio::test]
+async fn restore_snapshot_omits_unset_options() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/api"))
+        .and(rpc_method_body("snapshots.restore"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(restore_result(None)))
+        .mount(&server)
+        .await;
+
+    let client = client_for(&server.uri());
+    let result = client
+        .restore_snapshot(
+            ProjectID::from(1u64),
+            edgefirst_client::SnapshotID::from(0x10u64),
+            &[],
+            None,
+            None,
+            &[],
+            None,
+            None,
+            false,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("snapshots.restore");
+    assert_eq!(result.task_id, None);
+
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+    let params = body["params"].as_object().unwrap();
+    for absent in [
+        "fps",
+        "enabled_topics",
+        "preferred_topic",
+        "label_names",
+        "train_session_id",
+        "artifact",
+        "dataset_id",
+        "annotation_set_id",
+        "dataset_name",
+        "dataset_description",
+    ] {
+        assert!(!params.contains_key(absent), "{absent} should be omitted");
+    }
+    assert_eq!(params["depth_gen"], json!(false));
+    assert_eq!(params["agtg_pipeline"], json!(false));
+}
+
+#[tokio::test]
+async fn restore_snapshot_custom_model_enables_agtg_pipeline() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/api"))
+        .and(body_partial_json(json!({
+            "method": "snapshots.restore",
+            "params": { "train_session_id": 0x40, "agtg_pipeline": true }
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(restore_result(Some(1))))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client_for(&server.uri());
+    client
+        .restore_snapshot(
+            ProjectID::from(1u64),
+            edgefirst_client::SnapshotID::from(0x10u64),
+            &[],
+            None,
+            None,
+            &[],
+            Some(TrainingSessionID::from(0x40u64)),
+            Some("model.fp32.onnx"),
+            false,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("snapshots.restore");
+}
+
+#[tokio::test]
+async fn restore_snapshot_maps_server_errors() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/api"))
+        .and(rpc_method_body("snapshots.restore"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(rpc_error(403, "no access")))
+        .mount(&server)
+        .await;
+
+    let client = client_for(&server.uri());
+    let err = client
+        .restore_snapshot(
+            ProjectID::from(1u64),
+            edgefirst_client::SnapshotID::from(0x10u64),
+            &[],
+            None,
+            None,
+            &[],
+            None,
+            None,
+            false,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect_err("403 maps");
+    assert!(
+        matches!(&err, Error::PermissionDenied(m) if m == "snapshots.restore"),
         "{err:?}"
     );
 }
