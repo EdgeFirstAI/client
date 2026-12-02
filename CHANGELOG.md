@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `task <id>` and `task <id> --monitor` print the task's own message and error list, so a failed import shows its actual reason (for example a database error from the importer) instead of only the stage names. `TaskInfo` gains `message()` and `error_messages()`.
+
 ## [2.22.0] - 2026-11-30
 
 ### Added

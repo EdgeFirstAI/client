@@ -120,6 +120,36 @@ async fn mock_task_info(server: &MockServer, id: u64) -> edgefirst_client::TaskI
         .expect("task_info via mock")
 }
 
+#[tokio::test]
+async fn task_info_exposes_failure_message_and_errors() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api"))
+        .and(rpc_method_body("task.get"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(rpc_result(json!({
+            "id": 0x42,
+            "type": "importer",
+            "status": "error",
+            "message": "Failed to import dataset",
+            "error_messages": ["first error", "second error"],
+        }))))
+        .mount(&server)
+        .await;
+
+    let task = client_for(&server.uri())
+        .task_info(TaskID::from(0x42u64))
+        .await
+        .expect("task_info");
+    assert_eq!(task.message().as_deref(), Some("Failed to import dataset"));
+    assert_eq!(task.error_messages(), ["first error", "second error"]);
+
+    // The fields are optional and null-able on the wire.
+    let server = MockServer::start().await;
+    let task = mock_task_info(&server, 0x43).await;
+    assert!(task.message().is_none());
+    assert!(task.error_messages().is_empty());
+}
+
 async fn mock_validation_session(
     server: &MockServer,
     id: u64,

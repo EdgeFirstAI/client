@@ -4664,6 +4664,14 @@ async fn handle_task(client: &Client, task_id: String, monitor: bool) -> Result<
                 .clone()
                 .unwrap_or_else(|| "unknown".to_string())
         );
+        if let Some(message) = info.message()
+            && !message.is_empty()
+        {
+            println!("  Message:     {}", message);
+        }
+        for error in info.error_messages() {
+            println!("  Error:       {}", error);
+        }
         if let Some(project_id) = info.project_id() {
             println!("  Project:     {}", project_id);
         }
@@ -4766,6 +4774,14 @@ async fn monitor_task(client: &Client, task_id: TaskID) -> Result<(), Error> {
 
             // Print final summary
             println!("\nTask completed with status: {}", status);
+            if let Some(message) = info.message()
+                && !message.is_empty()
+            {
+                println!("Message: {}", message);
+            }
+            for error in info.error_messages() {
+                println!("Error: {}", error);
+            }
             if !stages.is_empty() {
                 println!("Stages:");
                 for (name, stage) in &stages {

@@ -2072,6 +2072,10 @@ pub struct TaskInfo {
     workflow: String,
     status: Option<String>,
     #[serde(default)]
+    message: Option<String>,
+    #[serde(default)]
+    error_messages: Option<Vec<String>>,
+    #[serde(default)]
     progress: TaskProgress,
     #[serde(
         rename = "created_date",
@@ -2116,6 +2120,16 @@ impl TaskInfo {
 
     pub fn status(&self) -> &Option<String> {
         &self.status
+    }
+
+    /// Task-level message, which holds the failure reason when the task errors.
+    pub fn message(&self) -> &Option<String> {
+        &self.message
+    }
+
+    /// Errors the task reported, in the order they occurred.
+    pub fn error_messages(&self) -> &[String] {
+        self.error_messages.as_deref().unwrap_or_default()
     }
 
     pub async fn set_status(&mut self, client: &Client, status: &str) -> Result<(), Error> {
