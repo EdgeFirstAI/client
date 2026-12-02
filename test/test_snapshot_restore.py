@@ -40,13 +40,17 @@ MODEL_ARTIFACT_SUFFIX = ".fp32.onnx"
 RESTORE_TIMEOUT = int(environ.get("TEST_RESTORE_TIMEOUT", "1800"))
 POLL_INTERVAL = 10
 TERMINAL_STATUSES = ("complete", "error", "terminated", "deleted")
-SENSOR_FILE_TYPES = [
-    FileType.LidarPcd,
-    FileType.LidarDepth,
-    FileType.LidarReflect,
-    FileType.RadarPcd,
-    FileType.RadarCube,
-]
+# File type names the server reports for each kind of sample file.
+IMAGE_NAMES = {"image"}
+DEPTH_NAMES = {"depth.png"}
+SENSOR_NAMES = {
+    "lidar.pcd",
+    "lidar.depth",
+    "lidar.reflect",
+    "radar.pcd",
+    "radar.png",
+    "cube",
+}
 
 
 class TestSnapshotRestore(unittest.TestCase):
@@ -119,9 +123,6 @@ class TestSnapshotRestore(unittest.TestCase):
         self.wait_for_task(result.task_id)
         return result.dataset_id
 
-    def image_count(self, dataset_id):
-        return self.client.samples_count(dataset_id).total
-
     def contents(self, dataset_id):
         """Read the labels, annotations and sample files of a dataset."""
         annotation_sets = self.client.annotation_sets(dataset_id)
@@ -147,19 +148,24 @@ class TestSnapshotRestore(unittest.TestCase):
                     box3d_count += 1
                 if annotation.polygon is not None or annotation.mask is not None:
                     segmentation_labels.add(annotation.label)
+        # samples_count ignores the file types, so count from the listed files.
         images = self.client.samples(dataset_id, types=[FileType.Image])
+
+        def count_with(wanted):
+            return sum(
+                1
+                for sample in images
+                if any(f.file_type in wanted for f in sample.files)
+            )
+
         return SimpleNamespace(
             labels={label.name for label in self.client.labels(dataset_id)},
             box2d_labels=box2d_labels,
             segmentation_labels=segmentation_labels,
             box3d_count=box3d_count,
-            image_samples=self.image_count(dataset_id),
-            depth_samples=self.client.samples_count(
-                dataset_id, types=[FileType.LidarDepth]
-            ).total,
-            sensor_samples=self.client.samples_count(
-                dataset_id, types=SENSOR_FILE_TYPES
-            ).total,
+            image_samples=count_with(IMAGE_NAMES),
+            depth_samples=count_with(DEPTH_NAMES),
+            sensor_samples=count_with(SENSOR_NAMES),
             located_samples=sum(
                 1 for s in images if s.location is not None or s.pose is not None
             ),
@@ -179,13 +185,36 @@ class TestSnapshotRestore(unittest.TestCase):
         )
         self.assertIsNotNone(dataset_id)
         contents = self.contents(dataset_id)
-        self.assertGreater(contents.image_samples, 0)
+        self.assertGreater(
+            contents.image_samples,
+            0,
+            f"dataset {dataset_id} has no samples with an image file",
+        )
         for label in ("person", "car", "truck"):
-            self.assertIn(label, contents.labels)
-        self.assertTrue(contents.box2d_labels, "no 2D boxes")
-        self.assertGreater(contents.box3d_count, 0, "no 3D boxes")
-        self.assertTrue(contents.segmentation_labels, "no masks")
-        self.assertGreater(contents.depth_samples, 0, "no depth maps")
+            self.assertIn(
+                label,
+                contents.labels,
+                f"dataset {dataset_id} is missing the autolabel class {label!r}",
+            )
+        self.assertTrue(
+            contents.box2d_labels,
+            f"dataset {dataset_id} has no 2D box annotations from autolabel",
+        )
+        self.assertGreater(
+            contents.box3d_count,
+            0,
+            f"dataset {dataset_id} has no 3D box annotations from autolabel",
+        )
+        self.assertTrue(
+            contents.segmentation_labels,
+            f"dataset {dataset_id} has no segmentation masks from autolabel",
+        )
+        self.assertGreater(
+            contents.depth_samples,
+            0,
+            f"dataset {dataset_id} has no samples with a .depth.png file "
+            f"after autodepth ({contents.image_samples} samples have an image)",
+        )
 
     def test_2_restore_existing_dataset_with_preferred_topic(self):
         snapshot_id = self.find_snapshot(MCAP_SNAPSHOT_DEFAULT)
@@ -197,8 +226,17 @@ class TestSnapshotRestore(unittest.TestCase):
             fps=1,
         )
         contents = self.contents(dataset_id)
-        self.assertGreater(contents.image_samples, 0)
-        self.assertIn("person", contents.box2d_labels, "no 2D boxes of person")
+        self.assertGreater(
+            contents.image_samples,
+            0,
+            f"dataset {dataset_id} has no samples with an image file",
+        )
+        self.assertIn(
+            "person",
+            contents.box2d_labels,
+            f"dataset {dataset_id} has no 2D boxes labelled 'person' from the MCAP "
+            f"detections; found {sorted(contents.box2d_labels)}",
+        )
 
     def test_3_restore_image_topics_only(self):
         snapshot_id = self.find_snapshot(MCAP_SNAPSHOT_DEFAULT)
@@ -211,9 +249,23 @@ class TestSnapshotRestore(unittest.TestCase):
         )
         self.assertIsNotNone(dataset_id)
         contents = self.contents(dataset_id)
-        self.assertGreater(contents.image_samples, 0)
-        self.assertEqual(contents.sensor_samples, 0, "radar or lidar not filtered")
-        self.assertEqual(contents.located_samples, 0, "pose or gps not filtered")
+        self.assertGreater(
+            contents.image_samples,
+            0,
+            f"dataset {dataset_id} has no samples with an image file",
+        )
+        self.assertEqual(
+            contents.sensor_samples,
+            0,
+            f"dataset {dataset_id} has samples with lidar or radar files despite "
+            "topics limiting the restore to image topics",
+        )
+        self.assertEqual(
+            contents.located_samples,
+            0,
+            f"dataset {dataset_id} has samples with GPS or IMU data despite "
+            "topics limiting the restore to image topics",
+        )
 
     def test_4_restore_with_custom_model(self):
         snapshot_id = self.find_snapshot(ZIP_ARROW_SNAPSHOT_DEFAULT)
@@ -226,10 +278,22 @@ class TestSnapshotRestore(unittest.TestCase):
             model_artifact=model_artifact,
         )
         contents = self.contents(dataset_id)
-        self.assertGreater(contents.image_samples, 0)
-        self.assertIn("coffeecup", contents.box2d_labels, "no 2D boxes of coffeecup")
+        self.assertGreater(
+            contents.image_samples,
+            0,
+            f"dataset {dataset_id} has no samples with an image file",
+        )
         self.assertIn(
-            "coffeecup", contents.segmentation_labels, "no masks of coffeecup"
+            "coffeecup",
+            contents.box2d_labels,
+            f"dataset {dataset_id} has no 2D boxes labelled 'coffeecup' from the "
+            f"custom model; found {sorted(contents.box2d_labels)}",
+        )
+        self.assertIn(
+            "coffeecup",
+            contents.segmentation_labels,
+            f"dataset {dataset_id} has no masks labelled 'coffeecup' from the "
+            f"custom model; found {sorted(contents.segmentation_labels)}",
         )
 
 

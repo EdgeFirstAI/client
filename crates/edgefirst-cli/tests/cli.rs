@@ -156,8 +156,13 @@ fn find_session_model(
     project_id: &str,
     session_name: &str,
 ) -> Result<Option<(String, String)>, Box<dyn std::error::Error>> {
-    let experiments =
-        String::from_utf8(edgefirst_cmd().arg("experiments").arg(project_id).ok()?.stdout)?;
+    let experiments = String::from_utf8(
+        edgefirst_cmd()
+            .arg("experiments")
+            .arg(project_id)
+            .ok()?
+            .stdout,
+    )?;
     let experiment_ids = experiments.lines().filter_map(|line| {
         let (id, _) = line.strip_prefix('[')?.split_once(']')?;
         Some(id.trim().to_string())
@@ -1142,13 +1147,6 @@ fn dataset_contents(dataset_id: &str) -> Result<DatasetContents, Box<dyn std::er
 
     let client = Client::new()?.with_token_path(None)?;
     let dataset_id = DatasetID::try_from(dataset_id)?;
-    let sensors = [
-        FileType::LidarPcd,
-        FileType::LidarDepth,
-        FileType::LidarReflect,
-        FileType::RadarPcd,
-        FileType::RadarCube,
-    ];
 
     let rt = tokio::runtime::Runtime::new()?;
     rt.block_on(async {
@@ -1161,18 +1159,6 @@ fn dataset_contents(dataset_id: &str) -> Result<DatasetContents, Box<dyn std::er
                 .collect(),
             ..Default::default()
         };
-        contents.image_samples = client
-            .samples_count(dataset_id, None, &[], &[], &[FileType::Image], None)
-            .await?
-            .total;
-        contents.depth_samples = client
-            .samples_count(dataset_id, None, &[], &[], &[FileType::LidarDepth], None)
-            .await?
-            .total;
-        contents.sensor_samples = client
-            .samples_count(dataset_id, None, &[], &[], &sensors, None)
-            .await?
-            .total;
 
         let annotation_set_id = client
             .annotation_sets(dataset_id, None)
@@ -1208,17 +1194,30 @@ fn dataset_contents(dataset_id: &str) -> Result<DatasetContents, Box<dyn std::er
             }
         }
 
+        // samples.count ignores the file types, so count from the listed files.
+        // Only the image type is requested: the server returns every sensor file by default.
         let images = client
-            .samples(
-                dataset_id,
-                None,
-                &[],
-                &[],
-                &[FileType::Image],
-                None,
-                None,
-            )
+            .samples(dataset_id, None, &[], &[], &[FileType::Image], None, None)
             .await?;
+        let has_file = |sample: &edgefirst_client::Sample, wanted: fn(&str) -> bool| {
+            sample.files().iter().any(|file| wanted(file.file_type()))
+        };
+        contents.image_samples = images
+            .iter()
+            .filter(|sample| has_file(sample, |name| name == "image"))
+            .count() as u64;
+        contents.depth_samples = images
+            .iter()
+            .filter(|sample| has_file(sample, |name| name == "depth.png"))
+            .count() as u64;
+        contents.sensor_samples = images
+            .iter()
+            .filter(|sample| {
+                has_file(sample, |name| {
+                    name.starts_with("lidar.") || name.starts_with("radar.") || name == "cube"
+                })
+            })
+            .count() as u64;
         contents.located_samples = images
             .iter()
             .filter(|sample| {
@@ -5214,14 +5213,28 @@ fn test_snapshot_restore_with_mcap_processing() -> Result<(), Box<dyn std::error
     for label in ["person", "car", "truck"] {
         assert!(
             contents.labels.contains(label),
-            "missing label {label}: {:?}",
+            "step 1: dataset {dataset_id} is missing the autolabel class '{label}'; labels found: {:?}",
             contents.labels
         );
     }
-    assert!(!contents.box2d_labels.is_empty(), "no 2D boxes");
-    assert!(contents.box3d_count > 0, "no 3D boxes");
-    assert!(!contents.segmentation_labels.is_empty(), "no masks");
-    assert!(contents.depth_samples > 0, "no depth maps");
+    assert!(
+        !contents.box2d_labels.is_empty(),
+        "step 1: dataset {dataset_id} has no 2D box annotations from autolabel"
+    );
+    assert!(
+        contents.box3d_count > 0,
+        "step 1: dataset {dataset_id} has no 3D box annotations from autolabel"
+    );
+    assert!(
+        !contents.segmentation_labels.is_empty(),
+        "step 1: dataset {dataset_id} has no segmentation masks from autolabel"
+    );
+    assert!(
+        contents.depth_samples > 0,
+        "step 1: dataset {dataset_id} has no samples with a .depth.png file after autodepth \
+         ({} samples have an image)",
+        contents.image_samples
+    );
     println!("✓ Created dataset with autolabel: {}", dataset_id);
 
     // Test 2: Restore into an existing dataset and upload existing MCAP detections
@@ -5249,17 +5262,25 @@ fn test_snapshot_restore_with_mcap_processing() -> Result<(), Box<dyn std::error
             "1",
         ],
     )?;
-    assert_eq!(dataset_id, target.0, "restore must fill the given dataset");
+    assert_eq!(
+        dataset_id, target.0,
+        "step 2: restore created dataset {dataset_id} instead of filling the requested {}",
+        target.0
+    );
     datasets_to_cleanup.push(DatasetCleanup(dataset_id.clone()));
     let contents = dataset_contents(&dataset_id)?;
     assert!(
         contents.box2d_labels.contains("person"),
-        "no 2D boxes of person: {:?}",
+        "step 2: dataset {dataset_id} has no 2D boxes labelled 'person' from the MCAP detections; \
+         2D box labels found: {:?}",
         contents.box2d_labels
     );
-    println!("✓ Restored into existing dataset with MCAP detections: {}", dataset_id);
-    
-    // Test 3: Restore into a new dataset with only image topics and 
+    println!(
+        "✓ Restored into existing dataset with MCAP detections: {}",
+        dataset_id
+    );
+
+    // Test 3: Restore into a new dataset with only image topics and
     // setting FPS to 1 to reduce processing time.
     // `edgefirst-client restore-snapshot <project_id> <snapshot_id> \
     //                                    --dataset-name "Dataset Name" \
@@ -5272,7 +5293,7 @@ fn test_snapshot_restore_with_mcap_processing() -> Result<(), Box<dyn std::error
         &mcap_snapshot_id,
         &[
             "--topics",
-            "camera_jpeg,camera_h264",         
+            "camera_jpeg,camera_h264",
             "--dataset-name",
             "restore-snapshot-test-3",
             "--dataset-description",
@@ -5283,11 +5304,27 @@ fn test_snapshot_restore_with_mcap_processing() -> Result<(), Box<dyn std::error
     )?;
     datasets_to_cleanup.push(DatasetCleanup(dataset_id.clone()));
     let contents = dataset_contents(&dataset_id)?;
-    assert!(contents.image_samples > 0, "no images");
-    assert_eq!(contents.sensor_samples, 0, "radar or lidar was not filtered");
-    assert_eq!(contents.located_samples, 0, "pose/imu or gps was not filtered");
-    println!("✓ Restored into new dataset with only image topics: {}", dataset_id);
-   
+    assert!(
+        contents.image_samples > 0,
+        "step 3: dataset {dataset_id} has no samples with an image file"
+    );
+    assert_eq!(
+        contents.sensor_samples, 0,
+        "step 3: dataset {dataset_id} has {} samples with lidar or radar files despite --topics \
+         limiting the restore to image topics",
+        contents.sensor_samples
+    );
+    assert_eq!(
+        contents.located_samples, 0,
+        "step 3: dataset {dataset_id} has {} samples with GPS or IMU data despite --topics \
+         limiting the restore to image topics",
+        contents.located_samples
+    );
+    println!(
+        "✓ Restored into new dataset with only image topics: {}",
+        dataset_id
+    );
+
     // Test 4: Restore into an existing dataset with custom model detections
     // trained on Coffee Cup. Uses the .fp32.onnx artifact of an existing training
     // session and is skipped when the server does not have it.
@@ -5298,7 +5335,9 @@ fn test_snapshot_restore_with_mcap_processing() -> Result<(), Box<dyn std::error
     //                                    --train-session-id t-<id> \
     //                                    --model-artifact <model>.fp32.onnx`
     println!("=== STEP 4: Restore into an existing dataset with custom model detections ===");
-    if let Some((session_id, model_artifact)) = find_session_model(&project_id, CUSTOM_TRAIN_SESSION)? {
+    if let Some((session_id, model_artifact)) =
+        find_session_model(&project_id, CUSTOM_TRAIN_SESSION)?
+    {
         let target = create_target_dataset(
             &project_id,
             "restore-snapshot-test-4",
@@ -5316,22 +5355,33 @@ fn test_snapshot_restore_with_mcap_processing() -> Result<(), Box<dyn std::error
                 &model_artifact,
             ],
         )?;
-        assert_eq!(dataset_id, target.0, "restore must fill the given dataset");
+        assert_eq!(
+            dataset_id, target.0,
+            "step 4: restore created dataset {dataset_id} instead of filling the requested {}",
+            target.0
+        );
         datasets_to_cleanup.push(DatasetCleanup(dataset_id.clone()));
         let contents = dataset_contents(&dataset_id)?;
         assert!(
             contents.box2d_labels.contains("coffeecup"),
-            "no 2D boxes of coffeecup: {:?}",
+            "step 4: dataset {dataset_id} has no 2D boxes labelled 'coffeecup' from the custom model; \
+             2D box labels found: {:?}",
             contents.box2d_labels
         );
         assert!(
             contents.segmentation_labels.contains("coffeecup"),
-            "no masks of coffeecup: {:?}",
+            "step 4: dataset {dataset_id} has no masks labelled 'coffeecup' from the custom model; \
+             mask labels found: {:?}",
             contents.segmentation_labels
         );
-        println!("✓ Restored into existing dataset with custom Coffee Cup model detections: {}", dataset_id);
+        println!(
+            "✓ Restored into existing dataset with custom Coffee Cup model detections: {}",
+            dataset_id
+        );
     } else {
-        println!("Training session '{CUSTOM_TRAIN_SESSION}' with a .fp32.onnx artifact not found, skipping step 4");
+        println!(
+            "Training session '{CUSTOM_TRAIN_SESSION}' with a .fp32.onnx artifact not found, skipping step 4"
+        );
     }
 
     // Cleanup
