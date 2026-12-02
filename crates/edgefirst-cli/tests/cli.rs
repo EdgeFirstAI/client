@@ -164,7 +164,7 @@ fn find_session_model(
             .stdout,
     )?;
     let experiment_ids = experiments.lines().filter_map(|line| {
-        let (id, _) = line.strip_prefix('[')?.split_once(']')?;
+        let (id, _) = line.trim_start().strip_prefix('[')?.split_once(']')?;
         Some(id.trim().to_string())
     });
 
@@ -1143,7 +1143,7 @@ struct DatasetContents {
 
 /// Reads the labels, annotations and sample files of a dataset.
 fn dataset_contents(dataset_id: &str) -> Result<DatasetContents, Box<dyn std::error::Error>> {
-    use edgefirst_client::{AnnotationType, Client, DatasetID, FileType};
+    use edgefirst_client::{AnnotationType, Client, DatasetID};
 
     let client = Client::new()?.with_token_path(None)?;
     let dataset_id = DatasetID::try_from(dataset_id)?;
@@ -1194,17 +1194,17 @@ fn dataset_contents(dataset_id: &str) -> Result<DatasetContents, Box<dyn std::er
             }
         }
 
-        // samples.count ignores the file types, so count from the listed files.
-        // Only the image type is requested: the server returns every sensor file by default.
+        // An empty type list makes the server return every sensor file; any other list replaces that default.
+        // The image is reported as image_url rather than as a file.
         let images = client
-            .samples(dataset_id, None, &[], &[], &[FileType::Image], None, None)
+            .samples(dataset_id, None, &[], &[], &[], None, None)
             .await?;
         let has_file = |sample: &edgefirst_client::Sample, wanted: fn(&str) -> bool| {
             sample.files().iter().any(|file| wanted(file.file_type()))
         };
         contents.image_samples = images
             .iter()
-            .filter(|sample| has_file(sample, |name| name == "image"))
+            .filter(|sample| sample.image_url().is_some_and(|url| !url.is_empty()))
             .count() as u64;
         contents.depth_samples = images
             .iter()

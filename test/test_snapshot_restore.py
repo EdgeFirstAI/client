@@ -22,7 +22,7 @@ import unittest
 from os import environ
 from types import SimpleNamespace
 
-from edgefirst_client import AnnotationType, FileType
+from edgefirst_client import AnnotationType
 
 from test import (
     TEST_PROJECT_NAME,
@@ -40,8 +40,7 @@ MODEL_ARTIFACT_SUFFIX = ".fp32.onnx"
 RESTORE_TIMEOUT = int(environ.get("TEST_RESTORE_TIMEOUT", "1800"))
 POLL_INTERVAL = 10
 TERMINAL_STATUSES = ("complete", "error", "terminated", "deleted")
-# File type names the server reports for each kind of sample file.
-IMAGE_NAMES = {"image"}
+# File type names the server reports for sample files.
 DEPTH_NAMES = {"depth.png"}
 SENSOR_NAMES = {
     "lidar.pcd",
@@ -148,8 +147,9 @@ class TestSnapshotRestore(unittest.TestCase):
                     box3d_count += 1
                 if annotation.polygon is not None or annotation.mask is not None:
                     segmentation_labels.add(annotation.label)
-        # samples_count ignores the file types, so count from the listed files.
-        images = self.client.samples(dataset_id, types=[FileType.Image])
+        # An empty type list makes the server return every sensor file.
+        # The image is reported as image_url rather than as a file.
+        images = self.client.samples(dataset_id, types=[])
 
         def count_with(wanted):
             return sum(
@@ -163,7 +163,7 @@ class TestSnapshotRestore(unittest.TestCase):
             box2d_labels=box2d_labels,
             segmentation_labels=segmentation_labels,
             box3d_count=box3d_count,
-            image_samples=count_with(IMAGE_NAMES),
+            image_samples=sum(1 for s in images if s.image_url),
             depth_samples=count_with(DEPTH_NAMES),
             sensor_samples=count_with(SENSOR_NAMES),
             located_samples=sum(
