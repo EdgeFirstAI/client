@@ -1651,7 +1651,7 @@ List training sessions for the provided experiment ID (optional). Sessions are i
 
 ### training-session
 
-Retrieve training session information for the provided session ID.
+Retrieve training session information for the provided session ID, including the status of its task and the progress and latest message of each stage.
 
 **edgefirst-client training-session** [*OPTIONS*] *TRAINING_SESSION_ID*
 
@@ -1671,14 +1671,20 @@ Retrieve training session information for the provided session ID.
 **-a**, **\--artifacts**
 :   List available artifacts for the training session.
 
+**\--monitor**
+:   Follow the session's progress with a progress bar until it finishes, instead of reporting its current state and exiting. Exits non-zero if the session fails.
+
 **Example:**
 
 ```bash
-# Get basic session info
+# Report the session's current status and stage progress
 edgefirst-client training-session t-1a2b
 
 # Get session with model parameters
 edgefirst-client training-session 12345 --model --dataset
+
+# Attach to a running session and follow it to completion
+edgefirst-client training-session t-1a2b --monitor
 ```
 
 ### download-artifact
@@ -1766,7 +1772,11 @@ edgefirst-client trainer-schema modelpack
 
 ### start-training-session
 
-Launch a new training session for an experiment. The session trains on a single dataset using group-based train/validation splits. The dataset tag defaults to the latest tag and the split groups default to the dataset's standard **train** and **val** groups.
+Launch a new training session for an experiment. The session trains on a single dataset using group-based train/validation splits, and the split groups default to the dataset's standard **train** and **val** groups.
+
+By default Studio runs the session on its cloud runner: the session is submitted as an app job, the same route the web UI uses, and **\--trainer-type** names the registered app to run. Pass **\--local** for a user-managed session instead, where Studio records the session but schedules nothing and the caller runs the training loop itself.
+
+A launch is detached unless **\--monitor** is given: it prints the new session and task ids and exits, leaving the session running. Report on it later with **training-session** *SESSION_ID*, or follow it to completion with **training-session \--monitor** *SESSION_ID*.
 
 **edgefirst-client start-training-session** [*OPTIONS*] **\--name** *NAME* **\--experiment-id** *ID* **\--trainer-type** *TYPE* **\--dataset-id** *ID* **\--annotation-set-id** *ID* *PROJECT_ID*
 
@@ -1793,7 +1803,7 @@ Launch a new training session for an experiment. The session trains on a single 
 :   Annotation set ID providing the ground-truth labels (required).
 
 **\--tag** *TAG*
-:   Dataset tag to train against. Defaults to the latest tag; it is an error if the dataset has no tags and none is provided.
+:   Dataset tag to train against. A cloud session trains against the dataset's current state when no tag is given. A user-managed session defaults to the latest tag and fails if the dataset has none.
 
 **\--train-group** *GROUP*
 :   Training split group name. Defaults to **train**.
@@ -1814,23 +1824,31 @@ Launch a new training session for an experiment. The session trains on a single 
 :   Optional source training session ID for transfer-learning weights.
 
 **\--local**
-:   Create a user-managed session. No cloud instance is provisioned; the caller runs the training loop and uploads artifacts/metrics.
+:   Create a user-managed session. Studio records the session but schedules nothing; the caller runs the training loop and uploads artifacts and metrics.
 
 **\--kubernetes**
-:   Schedule onto the organization's Kubernetes runner instead of a cloud instance.
+:   Schedule onto the organization's Kubernetes runner. No Studio server implements this, so the launch is refused.
 
 **\--monitor**
-:   Monitor the launched task's progress until completion.
+:   Stay attached after launching and follow the session's progress until it finishes. Without it the launch is detached.
 
 **Example:**
 
 ```bash
-# Launch a cloud training session with the latest dataset tag
+# Launch a cloud training session and follow it to completion
 edgefirst-client start-training-session p-123 \
     --name nightly-run --experiment-id exp-45 \
     --trainer-type modelpack \
     --dataset-id ds-678 --annotation-set-id as-910 \
     --param epochs=100 --param batch_size=8 --monitor
+
+# Launch detached against a pinned tag, then follow it later
+edgefirst-client start-training-session p-123 \
+    --name nightly-run --experiment-id exp-45 \
+    --trainer-type modelpack \
+    --dataset-id ds-678 --annotation-set-id as-910 \
+    --tag v2.0
+edgefirst-client training-session t-1633 --monitor
 
 # Launch a user-managed session against a specific tag and groups
 edgefirst-client start-training-session p-123 \

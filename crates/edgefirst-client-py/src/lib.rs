@@ -8313,18 +8313,30 @@ impl Client {
             .collect())
     }
 
-    /// Launch a new training session (Studio ``cloud.server.start``).
+    /// Launch a new training session.
     ///
-    /// The session trains on a single dataset using group-based
-    /// train/validation splits. ``tag_name`` defaults to the dataset's
-    /// latest tag (it is an error if the dataset has no tags);
-    /// ``train_group`` / ``val_group`` default to the dataset's standard
-    /// ``train`` / ``val`` groups.
+    /// Studio runs the session on its cloud runner by default, the same
+    /// route the web UI uses, with ``trainer_type`` naming the registered
+    /// app to run. The session trains on a single dataset using
+    /// group-based train/validation splits; ``train_group`` /
+    /// ``val_group`` default to the dataset's standard ``train`` / ``val``
+    /// groups.
     ///
-    /// Pass ``is_local=True`` for a user-managed session: the session
-    /// row is created but no cloud instance is provisioned — the caller
-    /// runs the training loop and uploads artifacts/metrics. Cleanup is
-    /// via :py:meth:`delete_training_sessions`.
+    /// Pass ``is_local=True`` for a user-managed session: Studio records
+    /// the session but schedules nothing — the caller runs the training
+    /// loop and uploads artifacts and metrics. Cleanup is via
+    /// :py:meth:`delete_training_sessions`.
+    ///
+    /// ``tag_name`` trains against the dataset's current state when
+    /// omitted; a user-managed session defaults to the dataset's latest
+    /// tag instead and raises if it has none.
+    ///
+    /// Returns as soon as the session is launched. Poll the returned
+    /// ``task_id`` with :py:meth:`task_info` for status and per-stage
+    /// progress.
+    ///
+    /// Raises if ``is_kubernetes=True``, which no Studio server
+    /// implements.
     #[tokio_wrap::sync]
     #[pyo3(signature = (
         project_id,

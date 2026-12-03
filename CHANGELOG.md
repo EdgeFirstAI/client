@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `Client::start_training_session` (Python `Client.start_training_session`, CLI `start-training-session`) launches a session Studio actually runs. It submits the session as an app job, the route the web UI uses and the only one that reaches the cloud runner, with `trainer_type` naming the registered app. Previously every launch took the user-managed route regardless of the requested mode, which records the session and its task but schedules nothing, so a launch reported success and then never started: the task stayed queued with no stages and nothing on the server was responsible for running it. `is_local` (CLI `--local`) still selects that user-managed mode for callers that run the training loop themselves and report progress and artifacts back, and its request is unchanged. A Studio-managed launch sends the trainer's form payload, so a parameter group is passed as a nested object keyed by the group name.
+- A Studio-managed launch leaves `tag_name` unset when none is given, training against the dataset's current state, because the app route accepts an untagged dataset. A user-managed launch still resolves the dataset's latest tag and still fails when the dataset has none.
+
+### Added
+
+- `training-session --monitor` follows a running session's progress with a progress bar until it finishes, exiting non-zero if it fails. This is the same display `start-training-session --monitor` shows, so a detached launch can be attached to later.
+- `training-session` reports the status of the session's task and the progress, status and latest message of each of its stages.
+
+### Fixed
+
+- `is_kubernetes` (CLI `--kubernetes`) is refused with an error naming it, rather than silently creating a user-managed session that never runs. No Studio server schedules a training session onto a Kubernetes runner.
+- `--monitor` follows a task to the end instead of stopping at its first finished stage. A task's reported status is the status of its current stage, so the status reads `complete` each time a stage finishes and the monitor took that for the task's own completion: a training run was announced as finished, with a success summary and a zero exit code, as soon as its dataset download completed and before a single epoch ran. A task now counts as finished once it carries an end date later than its creation date, or reports a failed, error or cancelled status.
+
 ## [2.22.0] - 2026-11-30
 
 ### Added

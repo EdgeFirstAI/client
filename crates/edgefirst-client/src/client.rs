@@ -726,6 +726,31 @@ struct JobStopRequest {
     task_id: u64,
 }
 
+/// `job.run` response fields needed to identify a launched training session.
+/// The server returns the whole batch record; the training session it minted
+/// is carried on the nested background task.
+#[derive(Debug, Deserialize)]
+struct JobLaunchResponse {
+    task_id: i64,
+    #[serde(default)]
+    docker_task: JobLaunchTask,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct JobLaunchTask {
+    #[serde(default)]
+    train_session_id: Option<TrainingSessionID>,
+}
+
+impl From<JobLaunchResponse> for NewTrainingSession {
+    fn from(response: JobLaunchResponse) -> Self {
+        NewTrainingSession {
+            task_id: TaskID::from(response.task_id.max(0) as u64),
+            session_id: response.docker_task.train_session_id,
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub(crate) struct TaskDataListRequest {
     pub(crate) task_id: u64,
@@ -5978,35 +6003,134 @@ impl Client {
         self.rpc("tags.list_dataset".to_owned(), Some(params)).await
     }
 
-    /// Launch a new training session via Studio's `cloud.server.start`.
+    /// Launch a new training session.
     ///
-    /// The session trains on a single dataset using group-based
-    /// train/validation splits. Defaults are resolved client-side before
-    /// the launch call:
+    /// The session is **Studio-managed** by default: the launch is submitted
+    /// as an app job (`job.run`), the route that reaches AWS Batch. Studio
+    /// creates the training session, submits the job and runs it to
+    /// completion. `trainer_type` names the registered app to run.
     ///
-    /// * `tag_name: None` → the dataset's latest tag (from
-    ///   [`Client::dataset_tags`]); it is an error to launch against a
-    ///   dataset that has no tags without naming one explicitly.
-    /// * `train_group` / `val_group: None` → the dataset's default split
-    ///   groups `"train"` / `"val"`.
+    /// Set [`StartTrainingRequest::is_local`] for a **user-managed** session
+    /// (`cloud.server.start`): the session and its task are recorded but
+    /// nothing is scheduled, and the caller runs the training loop and
+    /// reports progress, metrics and artifacts itself.
     ///
-    /// Query the trainer's parameter schema with
-    /// [`Client::trainer_schema`] to build the `params` map. Pass
-    /// `is_local: true` to create a **user-managed** session (no cloud
-    /// instance is provisioned) — the mode integration tests use, paired
-    /// with [`Client::delete_training_sessions`] in teardown.
+    /// Defaults resolved before the launch call:
     ///
-    /// Returns a [`NewTrainingSession`] carrying the backing task id and
-    /// the freshly-minted training session id.
+    /// * `train_group` / `val_group: None` → `"train"` / `"val"`, in both
+    ///   modes.
+    /// * `tag_name: None` → left unset for a Studio-managed launch, which
+    ///   accepts a dataset without a tag; resolved to the dataset's latest
+    ///   legacy tag (from [`Client::dataset_tags`]) for a user-managed one.
+    ///
+    /// Query the trainer's parameter schema with [`Client::trainer_schema`]
+    /// to build the `params` map. Parameters are sent as the trainer's form
+    /// payload, so a schema group is a [`Parameter::Object`] keyed by the
+    /// group name.
+    ///
+    /// Returns a [`NewTrainingSession`] carrying the training session id and
+    /// the backing task id, which [`Client::task_info`] polls for status and
+    /// per-stage progress.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::InvalidParameters`] if the dataset has no tags
-    /// and no `tag_name` was provided. Surfaces any RPC error from
-    /// `cloud.server.start`; a `PermissionDenied` indicates the caller
-    /// can't write to the target project.
+    /// Returns [`Error::InvalidParameters`] if
+    /// [`StartTrainingRequest::is_kubernetes`] is set, or if a user-managed
+    /// launch names no tag and the dataset has none. Surfaces any RPC error
+    /// from the launch; a `PermissionDenied` indicates the caller can't
+    /// write to the target project.
     #[cfg_attr(feature = "profiling", tracing::instrument(skip(self, req)))]
     pub async fn start_training_session(
+        &self,
+        req: StartTrainingRequest,
+    ) -> Result<NewTrainingSession, Error> {
+        if req.is_kubernetes {
+            return Err(Error::InvalidParameters(
+                "kubernetes-managed training sessions are not supported by the server".to_owned(),
+            ));
+        }
+        if req.is_local {
+            self.start_user_managed_training_session(req).await
+        } else {
+            self.start_studio_training_session(req).await
+        }
+    }
+
+    /// Submit a trainer app job, creating a Studio-managed session.
+    async fn start_studio_training_session(
+        &self,
+        req: StartTrainingRequest,
+    ) -> Result<NewTrainingSession, Error> {
+        let session_name = req.session_name.unwrap_or_else(|| req.name.clone());
+
+        let mut data = HashMap::from([
+            (
+                "project_id".to_owned(),
+                crate::api::Parameter::Integer(req.project_id.value() as i64),
+            ),
+            (
+                "experiment_id".to_owned(),
+                crate::api::Parameter::Integer(req.experiment_id.value() as i64),
+            ),
+            (
+                "dataset_id".to_owned(),
+                crate::api::Parameter::Integer(req.dataset_id.value() as i64),
+            ),
+            (
+                "annotation_set_id".to_owned(),
+                crate::api::Parameter::Integer(req.annotation_set_id.value() as i64),
+            ),
+            (
+                "train_group_name".to_owned(),
+                crate::api::Parameter::String(
+                    req.train_group.unwrap_or_else(|| "train".to_owned()),
+                ),
+            ),
+            (
+                "val_group_name".to_owned(),
+                crate::api::Parameter::String(req.val_group.unwrap_or_else(|| "val".to_owned())),
+            ),
+            (
+                "session_name".to_owned(),
+                crate::api::Parameter::String(session_name),
+            ),
+            (
+                "split_mode".to_owned(),
+                crate::api::Parameter::String("group".to_owned()),
+            ),
+            (
+                "params".to_owned(),
+                crate::api::Parameter::Object(req.params),
+            ),
+        ]);
+        if let Some(tag) = req.tag_name {
+            data.insert("dataset_tag".to_owned(), crate::api::Parameter::String(tag));
+        }
+        if let Some(description) = req.session_description {
+            data.insert(
+                "session_description".to_owned(),
+                crate::api::Parameter::String(description),
+            );
+        }
+        if let Some(id) = req.weights_session {
+            data.insert(
+                "weights_session".to_owned(),
+                crate::api::Parameter::Integer(id.value() as i64),
+            );
+        }
+
+        let request = JobRunRequest {
+            name: req.trainer_type,
+            job_name: req.name,
+            env: HashMap::new(),
+            data,
+        };
+        let response: JobLaunchResponse = self.rpc("job.run".to_owned(), Some(&request)).await?;
+        Ok(response.into())
+    }
+
+    /// Record a user-managed session, leaving the training run to the caller.
+    async fn start_user_managed_training_session(
         &self,
         req: StartTrainingRequest,
     ) -> Result<NewTrainingSession, Error> {
@@ -6038,10 +6162,8 @@ impl Client {
             serde_json::Value::Bool(req.is_kubernetes),
         );
 
-        // Unlike validation launches, the trainer callback reads its
-        // dataset selection from `params` directly and the raw
-        // hyperparameters from `params.params` (single envelope). The
-        // group-based split is the only mode the server supports here.
+        // The trainer callback reads its dataset selection from `params` and
+        // the raw hyperparameters from `params.params`.
         let mut inner = serde_json::Map::new();
         inner.insert(
             "trainer_id".into(),

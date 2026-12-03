@@ -1808,8 +1808,10 @@ pub struct StartTrainingRequest {
     pub dataset_id: DatasetID,
     /// Annotation set providing the ground-truth labels.
     pub annotation_set_id: AnnotationSetID,
-    /// Dataset tag to train against; `None` selects the latest tag (resolved
-    /// via the legacy [`Tag`]/`Client::dataset_tags` list, not
+    /// Dataset tag to train against. `None` trains against the dataset's
+    /// current state for a Studio-managed session; for a user-managed one it
+    /// selects the latest tag (resolved via the legacy
+    /// [`Tag`]/`Client::dataset_tags` list, not
     /// [`VersionTag`]/`Client::version_tag_list`).
     pub tag_name: Option<String>,
     /// Training split group name; `None` uses the default `"train"`.
@@ -1825,24 +1827,27 @@ pub struct StartTrainingRequest {
     pub weights_session: Option<TrainingSessionID>,
     /// Trainer hyperparameters, keyed by schema parameter name.
     pub params: HashMap<String, Parameter>,
-    /// Create a user-managed session (no cloud instance).
+    /// Create a user-managed session: Studio records the session but
+    /// schedules nothing, and the caller runs the training loop and reports
+    /// progress, metrics and artifacts itself. `false` submits the session
+    /// to Studio's cloud runner.
     pub is_local: bool,
-    /// Schedule onto the organization's Kubernetes runner.
+    /// Schedule onto the organization's Kubernetes runner. No Studio server
+    /// implements this, so a launch that sets it is refused with
+    /// [`Error::InvalidParameters`].
     pub is_kubernetes: bool,
 }
 
 /// Result of [`client::Client::start_training_session`].
 ///
-/// Studio's `cloud.server.start` returns the freshly-created
-/// `BackgroundTask` row. `task_id` can be polled via `Client::task_info`
-/// to monitor the launch; `session_id` is the handle to the new training
+/// `task_id` can be polled via `Client::task_info` for the session's status
+/// and per-stage progress; `session_id` is the handle to the new training
 /// session (for `Client::training_session`,
 /// `Client::update_training_session`, and
 /// `Client::delete_training_sessions`).
 ///
-/// `session_id` is `Option` because the same endpoint also returns
-/// non-trainer tasks and those don't populate `train_session_id`; for a
-/// `type = "trainer"` launch it is always populated.
+/// `session_id` is `Option` because a launch that creates no training
+/// session reports none; a trainer launch always populates it.
 #[derive(Deserialize, Debug, Clone)]
 pub struct NewTrainingSession {
     #[serde(rename = "id")]
