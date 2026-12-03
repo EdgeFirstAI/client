@@ -5,7 +5,7 @@ use clap::{ArgGroup, Parser, Subcommand};
 use edgefirst_client::{
     AnnotationSetID, AnnotationType, Client, Dataset, DatasetID, Error, FileType, GroupSummary,
     Parameter, Progress, SampleSelection, SchemaField, SnapshotID, SplitReport, SplitScope,
-    SplitTarget, StartTrainingRequest, TaskID, TrainingSession,
+    SplitTarget, StartTrainingRequest, TaskID, TaskInfo, TrainingSession,
 };
 use inquire::{Password, PasswordDisplayMode};
 use std::{
@@ -450,6 +450,11 @@ enum Command {
         /// List available artifacts for the training session
         #[clap(long, short)]
         artifacts: bool,
+
+        /// Follow the session's progress with a progress bar until it
+        /// finishes, instead of reporting its current state and exiting
+        #[clap(long)]
+        monitor: bool,
     },
     /// Download an artifact from the provided session ID.  The session ID can
     /// be either be an integer or a string with the format t-xxx where xxx is
@@ -540,15 +545,21 @@ enum Command {
         #[clap(long)]
         weights_session: Option<String>,
 
-        /// Create a user-managed session (no cloud instance is provisioned)
+        /// Create a user-managed session: Studio records the session but
+        /// schedules nothing, and the caller runs the training loop and
+        /// reports progress and artifacts itself.  The default submits the
+        /// session to Studio's cloud runner.
         #[clap(long)]
         local: bool,
 
-        /// Schedule onto the organization's Kubernetes runner
+        /// Schedule onto the organization's Kubernetes runner.  No Studio
+        /// server implements this, so the launch is refused.
         #[clap(long)]
         kubernetes: bool,
 
-        /// Monitor the launched task's progress until completion
+        /// Stay attached after launching and follow the session's progress
+        /// until it finishes.  Detached launches print the session id
+        /// and exit.
         #[clap(long)]
         monitor: bool,
     },
@@ -4331,16 +4342,25 @@ async fn handle_training_session(
     model: bool,
     dataset: bool,
     artifacts: bool,
+    monitor: bool,
 ) -> Result<(), Error> {
     let session = client
         .training_session(training_session_id.clone().try_into()?)
         .await?;
+    let task_id = session.task().id();
+
+    if monitor {
+        println!("{} {}", session.id(), session.name());
+        return monitor_task(client, task_id).await;
+    }
+
     println!(
         "{} ({}) {}",
         session.id(),
         session.task().status(),
         session.name()
     );
+    print_task_stages(&client.task_info(task_id).await?);
 
     if model {
         println!("Model Parameters: {:?}", session.model_params());
@@ -4649,23 +4669,46 @@ async fn handle_task(client: &Client, task_id: String, monitor: bool) -> Result<
             info.completed().format("%Y-%m-%d %H:%M:%S UTC")
         );
 
-        // Display stages if present
-        let stages = info.stages();
-        if !stages.is_empty() {
-            println!("  Stages:");
-            for (name, stage) in &stages {
-                let status = stage.status().clone().unwrap_or_default();
-                let pct = stage.percentage();
-                let message = stage.message().clone().unwrap_or_default();
-                if message.is_empty() {
-                    println!("    {:<20} {:>3}% ({})", name, pct, status);
-                } else {
-                    println!("    {:<20} {:>3}% ({}) - {}", name, pct, status, message);
-                }
-            }
-        }
+        print_task_stages(&info);
 
         Ok(())
+    }
+}
+
+/// Whether a task has reached a terminal state.
+///
+/// A task's status reports the status of its current stage, so a stage
+/// finishing reads as "complete" while later stages are still pending. Only
+/// an end date later than the creation date marks the task itself as
+/// finished; a failure status is terminal on its own.
+fn task_finished(info: &TaskInfo) -> bool {
+    let failed = matches!(
+        info.status()
+            .as_deref()
+            .unwrap_or_default()
+            .to_lowercase()
+            .as_str(),
+        "failed" | "error" | "cancelled" | "canceled"
+    );
+    failed || info.completed() > info.created()
+}
+
+/// Print a task's stages with their progress, status and message.
+fn print_task_stages(info: &TaskInfo) {
+    let stages = info.stages();
+    if stages.is_empty() {
+        return;
+    }
+    println!("  Stages:");
+    for (name, stage) in &stages {
+        let status = stage.status().clone().unwrap_or_default();
+        let pct = stage.percentage();
+        let message = stage.message().clone().unwrap_or_default();
+        if message.is_empty() {
+            println!("    {:<20} {:>3}% ({})", name, pct, status);
+        } else {
+            println!("    {:<20} {:>3}% ({}) - {}", name, pct, status, message);
+        }
     }
 }
 
@@ -4723,13 +4766,7 @@ async fn monitor_task(client: &Client, task_id: TaskID) -> Result<(), Error> {
             }
         }
 
-        // Check if task is complete
-        let is_complete = matches!(
-            status.to_lowercase().as_str(),
-            "complete" | "completed" | "done" | "failed" | "error" | "cancelled" | "canceled"
-        );
-
-        if is_complete {
+        if task_finished(&info) {
             main_bar.finish_with_message(format!("Task {} - Status: {} ✓", task_id, status));
 
             // Finish all stage bars
@@ -7503,7 +7540,18 @@ async fn main() -> Result<(), Error> {
             model,
             dataset,
             artifacts,
-        } => handle_training_session(&client, training_session_id, model, dataset, artifacts).await,
+            monitor,
+        } => {
+            handle_training_session(
+                &client,
+                training_session_id,
+                model,
+                dataset,
+                artifacts,
+                monitor,
+            )
+            .await
+        }
         Command::DownloadArtifact {
             session_id,
             name,
@@ -7765,6 +7813,54 @@ async fn main() -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
+    use super::task_finished;
+    use edgefirst_client::TaskInfo;
+
+    fn task_info(status: &str, end_date: &str) -> TaskInfo {
+        serde_json::from_value(serde_json::json!({
+            "id": 0x51e6,
+            "type": "trainer",
+            "task_description": "us-wd-0.000",
+            "status": status,
+            "created_date": "2026-12-03T20:58:45Z",
+            "end_date": end_date,
+        }))
+        .expect("TaskInfo from the server's shape")
+    }
+
+    const UNFINISHED: &str = "0001-01-01T00:00:00Z";
+
+    #[test]
+    fn a_finished_stage_does_not_finish_the_task() {
+        // `status` carries the current stage's status, so a stage reaching
+        // "complete" while later stages are pending must not end a monitor.
+        assert!(!task_finished(&task_info("complete", UNFINISHED)));
+        assert!(!task_finished(&task_info("completed", UNFINISHED)));
+        assert!(!task_finished(&task_info("done", UNFINISHED)));
+    }
+
+    #[test]
+    fn an_end_date_finishes_the_task() {
+        assert!(task_finished(&task_info(
+            "complete",
+            "2026-12-03T21:22:25Z"
+        )));
+    }
+
+    #[test]
+    fn a_running_task_is_unfinished() {
+        assert!(!task_finished(&task_info("download", UNFINISHED)));
+        assert!(!task_finished(&task_info("queued", UNFINISHED)));
+    }
+
+    #[test]
+    fn a_failure_finishes_the_task_without_an_end_date() {
+        assert!(task_finished(&task_info("failed", UNFINISHED)));
+        assert!(task_finished(&task_info("error", UNFINISHED)));
+        assert!(task_finished(&task_info("cancelled", UNFINISHED)));
+        assert!(task_finished(&task_info("canceled", UNFINISHED)));
+    }
+
     #[cfg(feature = "polars")]
     #[test]
     fn drop_flagged_for_upload_warns_and_leaves_no_flagged_labels() {
