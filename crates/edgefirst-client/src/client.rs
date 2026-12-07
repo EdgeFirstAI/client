@@ -2,7 +2,7 @@
 // Copyright © 2025 Au-Zone Technologies. All Rights Reserved.
 
 use crate::{
-    Annotation, Error, Sample, Task,
+    Annotation, App, Error, Sample, Task,
     api::{
         AnnotationSetID, Artifact, ChangelogCountResult, ChangelogResponse, DatasetID,
         DatasetSummary, Experiment, ExperimentID, LoginResult, NewTrainingSession,
@@ -56,6 +56,13 @@ use walkdir::WalkDir;
 
 #[cfg(feature = "polars")]
 use polars::prelude::*;
+
+fn app_names<'a>(apps: impl IntoIterator<Item = &'a App>) -> String {
+    apps.into_iter()
+        .map(|app| app.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
 
 /// Maps a JSON-RPC error code to a typed `Error` variant when the code is
 /// well-known; otherwise returns `Error::RpcError(code, message)` unchanged.
@@ -5956,6 +5963,78 @@ impl Client {
             .rpc::<(), SchemaList>("trainer.server.schema".to_owned(), None)
             .await?;
         Ok(result.schema_list)
+    }
+
+    /// List Studio apps, optionally restricted to one app type.
+    ///
+    /// # Arguments
+    ///
+    /// * `app_type` - App type to filter on (for example `"trainer"`), or
+    ///   `None` for every app.
+    ///
+    /// # Errors
+    ///
+    /// Surfaces any RPC error from `app.list`.
+    #[cfg_attr(feature = "profiling", tracing::instrument(skip(self)))]
+    pub async fn apps(&self, app_type: Option<&str>) -> Result<Vec<App>, Error> {
+        let filter = match app_type {
+            Some(t) => serde_json::json!({ "type": t }),
+            None => serde_json::json!({}),
+        };
+        let params = serde_json::json!({ "filter": filter });
+        self.rpc("app.list".to_owned(), Some(params)).await
+    }
+
+    /// Fetch a Studio app by name or short name.
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - Exact app name, or a short name. When no app has that exact
+    ///   name, the trainer apps are searched for the unique app whose schema
+    ///   `info` has a `model_type` equal to `name`, or whose name ends with
+    ///   `-{name}` (so `ultralytics` resolves to
+    ///   `edgefirst-studio-ultralytics`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidParameters`] when no trainer app matches
+    /// (listing the trainer apps) or when several match (listing the
+    /// matches). Any other RPC error from `app.get` or `app.list` is
+    /// returned unchanged.
+    #[cfg_attr(feature = "profiling", tracing::instrument(skip(self)))]
+    pub async fn app(&self, name: &str) -> Result<App, Error> {
+        let params = HashMap::from([("name", name)]);
+        match self.rpc("app.get".to_owned(), Some(params)).await {
+            Err(Error::RpcError(101, _)) => {}
+            other => return other,
+        }
+
+        let trainers = self.apps(Some("trainer")).await?;
+        let suffix = format!("-{name}");
+        let matches: Vec<&App> = trainers
+            .iter()
+            .filter(|app| {
+                app.name.ends_with(&suffix)
+                    || app
+                        .schema
+                        .info()
+                        .and_then(|info| info.extra.get("model_type"))
+                        .and_then(serde_json::Value::as_str)
+                        == Some(name)
+            })
+            .collect();
+
+        match matches.as_slice() {
+            [app] => Ok((*app).clone()),
+            [] => Err(Error::InvalidParameters(format!(
+                "no app named '{name}'; trainer apps: {}",
+                app_names(&trainers)
+            ))),
+            _ => Err(Error::InvalidParameters(format!(
+                "'{name}' matches several apps: {}",
+                app_names(matches.iter().copied())
+            ))),
+        }
     }
 
     /// Fetch the parameter schema for a specific trainer type.
