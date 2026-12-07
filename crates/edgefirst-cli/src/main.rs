@@ -492,8 +492,12 @@ enum Command {
     /// on a single dataset using group-based train/validation splits.  The
     /// dataset tag defaults to the latest version tag, or the dataset's
     /// current state when it has none, and the split groups default to the
-    /// dataset's standard "train" and "val" groups.  Use --dry-run to
-    /// validate the launch and print the request without submitting it.
+    /// dataset's standard "train" and "val" groups.  A Studio-managed
+    /// launch is checked against the app's schema and the experiment,
+    /// project, dataset, annotation set, groups, tag and weights before
+    /// anything is submitted; each problem is printed as "path: message"
+    /// and the command exits with status 2.  Use --dry-run to validate the
+    /// launch and print the request without submitting it.
     StartTrainingSession {
         /// Project ID owning the experiment and dataset
         project_id: String,
@@ -535,7 +539,8 @@ enum Command {
         /// path shown by the trainer-schema command, e.g.
         /// trainer.train.epochs=100.  The value is coerced by the parameter
         /// type; a JSON object sets a whole group, e.g.
-        /// trainer={"train":{"epochs":10}}.
+        /// trainer={"train":{"epochs":10}}.  Unset parameters take the app's
+        /// defaults.  With --local the paths are only nested into objects.
         #[clap(long = "param", value_name = "PATH=VALUE")]
         params: Vec<String>,
 
@@ -552,13 +557,13 @@ enum Command {
         weights_session: Option<String>,
 
         /// Artifact file of the weights session to start from, e.g.
-        /// model.onnx
+        /// best.keras; required with --weights-session unless --local
         #[clap(long, value_name = "FILE")]
         weights_artifact: Option<String>,
 
         /// Validate the launch and print the request that would be
         /// submitted, then exit without submitting.  Exits with status 2
-        /// when a parameter is invalid.
+        /// when the launch fails validation.
         #[clap(long)]
         dry_run: bool,
 

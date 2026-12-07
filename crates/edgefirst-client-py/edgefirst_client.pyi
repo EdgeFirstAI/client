@@ -389,7 +389,7 @@ ParameterDict = Dict[
 class Error(Exception): ...
 
 class ParameterValidationError(ValueError):
-    """Launch parameters failed validation.
+    """A training launch failed validation.
 
     Raised by :py:meth:`Client.start_training_session` and
     :py:meth:`Client.preview_training_session` before anything is
@@ -397,7 +397,8 @@ class ParameterValidationError(ValueError):
     """
 
     issues: List[Tuple[str, str]]
-    """A ``(path, message)`` pair for each invalid parameter."""
+    """A ``(path, message)`` pair for each problem, at the parameter path
+    or request field (such as ``dataset_id``) it concerns."""
 
 class ProjectID:
     """Unique identifier for a project within EdgeFirst Studio.
@@ -8092,9 +8093,11 @@ class Client:
                 ground-truth labels.
             params: Dict of dotted parameter path to value, e.g.
                 ``{"trainer.train.epochs": 100}``, with Python scalars
-                or strings as values. Unset parameters take the app's
-                schema defaults. See :py:meth:`app` for the accepted
-                paths.
+                or strings as values. A Studio-managed launch checks
+                them against the app's schema and fills unset
+                parameters with its defaults; see :py:meth:`app` for
+                the accepted paths. A user-managed launch only nests
+                the dotted paths into objects.
             tag_name: Dataset tag to train against. Defaults to the
                 dataset's latest version tag, or the dataset's current
                 state when it has no tags; ``""`` selects the current
@@ -8119,12 +8122,17 @@ class Client:
             ``TrainingSessionID``.
 
         Raises:
-            ParameterValidationError: One or more ``params`` are
-                invalid; ``issues`` lists every problem. Nothing is
-                submitted.
-            Error: ``InvalidParameters`` if ``is_kubernetes`` is set;
-                ``PermissionDenied`` if the caller can't write to the
-                target project.
+            ParameterValidationError: The launch failed validation;
+                ``issues`` lists every problem: malformed or
+                conflicting ``params`` paths and, for a Studio-managed
+                launch, invalid parameters and failed Studio checks of
+                the experiment, project, dataset, annotation set,
+                groups, tag and weights. Nothing is submitted.
+            ValueError: ``is_kubernetes`` is set, or the
+                ``trainer_type`` of a Studio-managed launch matches no
+                app or several apps.
+            Error: ``PermissionDenied`` if the caller can't write to
+                the target project; otherwise if a request fails.
         """
         ...
 
@@ -8163,9 +8171,11 @@ class Client:
                 ground-truth labels.
             params: Dict of dotted parameter path to value, e.g.
                 ``{"trainer.train.epochs": 100}``, with Python scalars
-                or strings as values. Unset parameters take the app's
-                schema defaults. See :py:meth:`app` for the accepted
-                paths.
+                or strings as values. A Studio-managed launch checks
+                them against the app's schema and fills unset
+                parameters with its defaults; see :py:meth:`app` for
+                the accepted paths. A user-managed launch only nests
+                the dotted paths into objects.
             tag_name: Dataset tag to train against. Defaults to the
                 dataset's latest version tag, or the dataset's current
                 state when it has no tags; ``""`` selects the current
@@ -8190,9 +8200,13 @@ class Client:
             submit, the resolved dataset tag and any warnings.
 
         Raises:
-            ParameterValidationError: One or more ``params`` are
-                invalid; ``issues`` lists every problem.
-            Error: ``InvalidParameters`` if ``is_kubernetes`` is set.
+            ParameterValidationError: The launch failed validation;
+                ``issues`` lists every problem, as for
+                :py:meth:`start_training_session`.
+            ValueError: ``is_kubernetes`` is set, or the
+                ``trainer_type`` of a Studio-managed launch matches no
+                app or several apps.
+            Error: If a request fails.
         """
         ...
 

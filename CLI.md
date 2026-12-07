@@ -1788,7 +1788,7 @@ Launch a new training session for an experiment. The session trains on a single 
 
 By default Studio runs the session on its cloud runner: the session is submitted as an app job, the same route the web UI uses, and **\--trainer-type** names the app to run. Pass **\--local** for a user-managed session instead, where Studio records the session but schedules nothing and the caller runs the training loop itself.
 
-Parameters are validated against the app's schema before anything is submitted. Each problem is printed on its own line as `path: message` and the command exits with status 2. Use **\--dry-run** to validate and print the request without submitting it.
+Before anything is submitted, a Studio-managed launch checks the parameters against the app's schema, filling unset parameters with its defaults, and checks with Studio that the experiment belongs to the project, the dataset holds the annotation set and both groups, a named tag exists, and the weights session holds the weights artifact. A user-managed launch (**\--local**) only nests the dotted **\--param** paths into objects. Each problem is printed on its own line as `path: message` and the command exits with status 2. Use **\--dry-run** to validate and print the request without submitting it.
 
 A launch is detached unless **\--monitor** is given: it prints the new session and task ids and exits, leaving the session running. Report on it later with **training-session** *SESSION_ID*, or follow it to completion with **training-session \--monitor** *SESSION_ID*.
 
@@ -1826,7 +1826,7 @@ A launch is detached unless **\--monitor** is given: it prints the new session a
 :   Validation split group name. Defaults to **val**.
 
 **\--param** *PATH=VALUE*
-:   Trainer parameter, repeatable. *PATH* is the dotted path shown by **trainer-schema**, e.g. `trainer.train.epochs=100`, and the value is coerced by the parameter's type. A whole group may be passed as a JSON object of parameter paths, e.g. `trainer={"train":{"epochs":10}}`; this is not a copy of a submitted payload. A path given more than once is an error. For an app with a training toggle, export-only is `--param trainer.train=false` together with **\--weights-session** and **\--weights-artifact**.
+:   Trainer parameter, repeatable. *PATH* is the dotted path shown by **trainer-schema**, e.g. `trainer.train.epochs=100`, and the value is coerced by the parameter's type. A whole group may be passed as a JSON object of parameter paths, e.g. `trainer={"train":{"epochs":10}}`; this is not a copy of a submitted payload. A path given more than once is an error. With **\--local** the paths are nested into objects and the values are not coerced. For an app with a training toggle, export-only is `--param trainer.train=false` together with **\--weights-session** and **\--weights-artifact**.
 
 **\--session-name** *NAME*
 :   Optional display name for the training session.
@@ -1838,13 +1838,13 @@ A launch is detached unless **\--monitor** is given: it prints the new session a
 :   Optional source training session ID for transfer-learning weights.
 
 **\--weights-artifact** *FILE*
-:   Artifact file of the weights session to start from, e.g. `model.onnx`.
+:   Artifact file of the weights session to start from, e.g. `best.keras`. Required with **\--weights-session** for a Studio-managed launch.
 
 **\--dry-run**
-:   Validate the launch and print the request that would be submitted, as JSON on stdout, without submitting it. The dataset tag and any warnings are printed to stderr. Exits with status 0 when the launch is valid and 2 when a parameter is invalid.
+:   Validate the launch and print the request that would be submitted, as JSON on stdout, without submitting it. The dataset tag and any warnings are printed to stderr. Exits with status 0 when the launch is valid and 2 when it fails validation.
 
 **\--local**
-:   Create a user-managed session. Studio records the session but schedules nothing; the caller runs the training loop and uploads artifacts and metrics. Parameters are passed through and **\--dry-run** prints the request that creates the session.
+:   Create a user-managed session. Studio records the session but schedules nothing; the caller runs the training loop and uploads artifacts and metrics. The dotted **\--param** paths are nested into objects without schema checks, and **\--dry-run** prints the request that creates the session.
 
 **\--kubernetes**
 :   Schedule onto the organization's Kubernetes runner. No Studio server implements this, so the launch is refused.
@@ -1858,7 +1858,7 @@ A launch is detached unless **\--monitor** is given: it prints the new session a
 :   The launch was submitted, or the dry run is valid.
 
 2
-:   One or more parameters failed validation.
+:   The launch failed validation: an invalid parameter or a failed Studio check. Nothing was submitted.
 
 **Example:**
 

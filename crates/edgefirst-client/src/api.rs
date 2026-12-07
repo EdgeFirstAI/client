@@ -1825,8 +1825,11 @@ pub struct StartTrainingRequest {
     /// required together with `weights_session` for a Studio-managed launch.
     pub weights_artifact: Option<String>,
     /// Trainer parameters keyed by dotted parameter path (for example
-    /// `"trainer.epochs"`). A group key with a [`Parameter::Object`] value
-    /// is also accepted.
+    /// `"trainer.train.epochs"`). A group key with a [`Parameter::Object`]
+    /// value is also accepted. A Studio-managed launch checks them against
+    /// the app's schema and fills unset parameters with its defaults; a
+    /// user-managed launch (`is_local`) only nests the dotted keys into
+    /// objects.
     pub params: HashMap<String, Parameter>,
     /// Create a user-managed session: Studio records the session but
     /// schedules nothing, and the caller runs the training loop and reports
@@ -3022,7 +3025,8 @@ pub struct SchemaOption {
 /// optional.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct SchemaField {
-    /// Parameter name — the key to use in the launch `params` map.
+    /// Parameter name; one segment of the dotted path used as a key in the
+    /// launch `params` map.
     #[serde(default, deserialize_with = "lenient_string")]
     pub name: Option<String>,
     /// Human-readable label; non-string labels are coerced to strings.

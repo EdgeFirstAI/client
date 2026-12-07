@@ -125,7 +125,7 @@ pyo3::create_exception!(
     edgefirst_client,
     ParameterValidationError,
     pyo3::exceptions::PyValueError,
-    "Launch parameters failed validation. ``issues`` lists a ``(path, message)`` pair for every problem found."
+    "A training launch failed validation. ``issues`` lists a ``(path, message)`` pair for every problem found, at the parameter path or request field it concerns."
 );
 
 /// Builds a `ParameterValidationError` carrying the issues as `(path, message)`
@@ -8649,21 +8649,27 @@ impl Client {
     /// dataset's current state when it has no tags. ``""`` selects the
     /// current state explicitly.
     ///
-    /// A Studio-managed session takes ``params`` as a dict of dotted
-    /// parameter path to value, e.g. ``{"trainer.train.epochs": 100}``.
-    /// Values are Python scalars or strings. Unset parameters take the
-    /// app's schema defaults. :py:meth:`app` lists the paths an app
-    /// accepts. ``weights_artifact`` names the artifact to load from
+    /// ``params`` is a dict of dotted parameter path to value, e.g.
+    /// ``{"trainer.train.epochs": 100}``, with Python scalars or strings
+    /// as values. A Studio-managed launch checks them against the app's
+    /// schema and fills unset parameters with its defaults;
+    /// :py:meth:`app` lists the paths an app accepts. A user-managed
+    /// launch only nests the dotted paths into objects.
+    /// ``weights_artifact`` names the artifact to load from
     /// ``weights_session``.
     ///
     /// Returns as soon as the session is launched. Poll the returned
     /// ``task_id`` with :py:meth:`task_info` for status and per-stage
     /// progress.
     ///
-    /// Raises ``ParameterValidationError`` (a ``ValueError``) listing
-    /// every invalid parameter in its ``issues`` attribute, before
-    /// anything is submitted. Raises if ``is_kubernetes=True``, which no
-    /// Studio server implements.
+    /// Raises ``ParameterValidationError`` (a ``ValueError``) before
+    /// anything is submitted, listing every problem in its ``issues``
+    /// attribute: malformed or conflicting ``params`` paths and, for a
+    /// Studio-managed launch, invalid parameters and failed Studio checks
+    /// of the experiment, project, dataset, annotation set, groups, tag
+    /// and weights. Raises ``ValueError`` if ``is_kubernetes=True``, which
+    /// no Studio server implements, or if the ``trainer_type`` of a
+    /// Studio-managed launch matches no app or several apps.
     #[tokio_wrap::sync]
     #[pyo3(signature = (
         project_id,
@@ -8732,9 +8738,9 @@ impl Client {
     /// Validate a training launch and return the exact request it would
     /// submit, without launching anything.
     ///
-    /// Takes the same arguments as :py:meth:`start_training_session` and
-    /// runs the same checks. Raises ``ParameterValidationError`` listing
-    /// every invalid parameter in its ``issues`` attribute.
+    /// Takes the same arguments as :py:meth:`start_training_session`,
+    /// runs the same checks and raises the same ``ParameterValidationError``
+    /// and ``ValueError``.
     #[tokio_wrap::sync]
     #[pyo3(signature = (
         project_id,

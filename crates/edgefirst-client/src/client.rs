@@ -6071,14 +6071,10 @@ impl Client {
         self.validation_session(session_id).await
     }
 
-    /// List the trainer types available on the server.
+    /// List the trainer schemas registered with `trainer.server.schema`.
     ///
-    /// Returns the catalog of trainer schemas via `trainer.server.schema`
-    /// (no parameters). Pass a returned
-    /// [`TrainerSchemaInfo::schema_type`] to [`Client::trainer_schema`]
-    /// for the full parameter schema, or to
-    /// [`StartTrainingRequest::trainer_type`](crate::StartTrainingRequest)
-    /// when launching a training session.
+    /// Deprecated: [`Client::apps`] lists the trainer apps and
+    /// [`Client::app`] fetches one with its schema.
     #[deprecated(since = "2.23.0", note = "use Client::apps and Client::app")]
     #[cfg_attr(feature = "profiling", tracing::instrument(skip(self)))]
     pub async fn trainer_schemas(&self) -> Result<Vec<TrainerSchemaInfo>, Error> {
@@ -6164,12 +6160,12 @@ impl Client {
         }
     }
 
-    /// Fetch the parameter schema for a specific trainer type.
+    /// Fetch the [`SchemaField`] descriptors registered with
+    /// `trainer.server.schema` for `schema_type`.
     ///
-    /// The returned [`SchemaField`] descriptors define the
-    /// hyperparameters the trainer accepts — names, defaults, ranges and
-    /// nested groups — which map onto the `params` map of a
-    /// [`StartTrainingRequest`](crate::StartTrainingRequest).
+    /// Deprecated: [`Client::app`] fetches an app with its schema, and
+    /// [`AppSchema::parameters`](crate::AppSchema::parameters) lists its
+    /// parameter paths.
     ///
     /// # Errors
     ///
@@ -6233,8 +6229,9 @@ impl Client {
     /// * [`Error::ParameterValidation`] listing every problem found in the
     ///   request; nothing is created when it is returned.
     /// * [`Error::InvalidParameters`] if
-    ///   [`StartTrainingRequest::is_kubernetes`] is set, or `trainer_type`
-    ///   matches no app or several apps; nothing is created.
+    ///   [`StartTrainingRequest::is_kubernetes`] is set, or, for a
+    ///   Studio-managed launch, `trainer_type` matches no app or several
+    ///   apps; nothing is created.
     /// * Any RPC error from the lookups or the launch; a `PermissionDenied`
     ///   from the launch indicates the caller can't write to the target
     ///   project.
@@ -6266,8 +6263,8 @@ impl Client {
     /// For a Studio-managed launch, `trainer_type` is resolved with
     /// [`Client::app`] and `params` (keyed by dotted parameter path, see
     /// [`StartTrainingRequest::params`]) are checked against the app's
-    /// schema and filled in with its defaults. Studio is then checked
-    /// that:
+    /// schema and filled in with its defaults. The preview then checks with
+    /// Studio that:
     ///
     /// * the app is a trainer with a batch job configuration;
     /// * the experiment exists and belongs to `project_id`;
@@ -6286,10 +6283,14 @@ impl Client {
     /// # Errors
     ///
     /// * [`Error::InvalidParameters`] if
-    ///   [`StartTrainingRequest::is_kubernetes`] is set, or `trainer_type`
-    ///   matches no app or several apps.
+    ///   [`StartTrainingRequest::is_kubernetes`] is set, or, for a
+    ///   Studio-managed launch, `trainer_type` matches no app or several
+    ///   apps.
     /// * [`Error::ParameterValidation`] listing every problem found, each at
-    ///   the request field or parameter path it concerns.
+    ///   the request field or parameter path it concerns: for a
+    ///   Studio-managed launch, the parameter and Studio checks above; for a
+    ///   user-managed launch, dotted `params` keys with an empty segment or
+    ///   that conflict with another key.
     /// * Any other RPC error from the lookups.
     #[cfg_attr(feature = "profiling", tracing::instrument(skip(self, req)))]
     pub async fn preview_training_session(
