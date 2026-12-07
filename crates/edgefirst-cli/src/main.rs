@@ -4925,7 +4925,7 @@ async fn monitor_task(client: &Client, task_id: TaskID) -> Result<(), Error> {
                     }
                 }
                 eprintln!("Task {} failed with status: {}", task_id, status);
-                std::process::exit(1);
+                return Err(already_reported());
             }
             break;
         }
@@ -7483,7 +7483,7 @@ async fn run(args: Args) -> Result<(), Error> {
             eprintln!("Warning: Failed to clear invalid token: {}", logout_err);
         }
 
-        std::process::exit(1);
+        return Err(already_reported());
     }
 
     // Handle all other commands
@@ -7927,7 +7927,34 @@ async fn run(args: Args) -> Result<(), Error> {
     }
 }
 
+/// Marker carried inside an I/O error for failures whose message has
+/// already been printed.
+#[derive(Debug)]
+struct AlreadyReported;
+
+impl std::fmt::Display for AlreadyReported {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("failure already reported")
+    }
+}
+
+impl std::error::Error for AlreadyReported {}
+
+fn already_reported() -> Error {
+    Error::IoError(std::io::Error::other(AlreadyReported))
+}
+
+fn is_already_reported(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::IoError(e) if e.get_ref().is_some_and(|inner| inner.is::<AlreadyReported>())
+    )
+}
+
 fn report(error: &Error) -> std::process::ExitCode {
+    if is_already_reported(error) {
+        return std::process::ExitCode::FAILURE;
+    }
     match error {
         Error::ParameterValidation(issues) => {
             eprintln!("{}", render_issues(issues));

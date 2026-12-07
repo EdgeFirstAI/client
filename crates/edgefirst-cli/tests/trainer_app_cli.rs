@@ -383,3 +383,61 @@ async fn closed_stdout_ends_the_process_quietly() {
     assert!(!stderr.contains("Broken pipe"), "{stderr}");
     assert!(!stderr.contains("panicked"), "{stderr}");
 }
+
+#[tokio::test]
+async fn failed_task_monitor_exits_1_without_an_error_line() {
+    let server = MockServer::start().await;
+    mock_auth(&server).await;
+    mock_rpc(
+        &server,
+        "task.get",
+        rpc_result(json!({
+            "id": 0x51e6,
+            "type": "trainer",
+            "task_description": "failing task",
+            "status": "failed",
+            "created_date": "2026-12-03T20:58:45Z",
+            "end_date": "2026-12-03T21:58:45Z",
+        })),
+    )
+    .await;
+    let home = TempDir::new().unwrap();
+
+    let output = cli(&server, &home)
+        .args(["task", "task-51e6", "--monitor"])
+        .output()
+        .expect("run");
+
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("failed with status"), "{stderr}");
+    assert!(!stderr.lines().any(|l| l.starts_with("error:")), "{stderr}");
+}
+
+#[tokio::test]
+async fn token_renewal_failure_exits_1() {
+    let server = MockServer::start().await;
+    mock_rpc(
+        &server,
+        "auth.login",
+        rpc_result(json!({ "token": fake_jwt() })),
+    )
+    .await;
+    mock_rpc(
+        &server,
+        "auth.refresh",
+        json!({ "jsonrpc": "2.0", "id": "0", "error": { "code": 101, "message": "expired" } }),
+    )
+    .await;
+    let home = TempDir::new().unwrap();
+
+    let output = cli(&server, &home)
+        .arg("organization")
+        .output()
+        .expect("run");
+
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("Authentication failed"), "{stderr}");
+    assert!(!stderr.lines().any(|l| l.starts_with("error:")), "{stderr}");
+}
