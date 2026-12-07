@@ -1582,6 +1582,7 @@ impl BackgroundTaskID {
     /// This is what replaces the hand-rolled `int(task_id[3:], 16)` decode in
     /// apps: parse the environment value into a `BackgroundTaskID`, convert,
     /// and pass the result to `task_info` and friends.
+    #[allow(clippy::wrong_self_convention)]
     fn to_task_id(&self) -> TaskID {
         TaskID(edgefirst_client::TaskID::from(self.0))
     }
@@ -1986,7 +1987,7 @@ impl GpsData {
     pub fn new(lat: f64, lon: f64) -> PyResult<Self> {
         let gps = edgefirst_client::GpsData { lat, lon };
         gps.validate()
-            .map_err(|e| pyo3::exceptions::PyValueError::new_err(e))?;
+            .map_err(pyo3::exceptions::PyValueError::new_err)?;
         Ok(GpsData(gps))
     }
 
@@ -2010,7 +2011,7 @@ impl ImuData {
     pub fn new(roll: f64, pitch: f64, yaw: f64) -> PyResult<Self> {
         let imu = edgefirst_client::ImuData { roll, pitch, yaw };
         imu.validate()
-            .map_err(|e| pyo3::exceptions::PyValueError::new_err(e))?;
+            .map_err(pyo3::exceptions::PyValueError::new_err)?;
         Ok(ImuData(imu))
     }
 
@@ -4995,8 +4996,7 @@ impl Snapshot {
                     Ok(task
                         .join()
                         .map_err(|_| {
-                            edgefirst_client::Error::from(std::io::Error::new(
-                                std::io::ErrorKind::Other,
+                            edgefirst_client::Error::from(std::io::Error::other(
                                 "Snapshot.download worker thread panicked",
                             ))
                         })
@@ -6247,6 +6247,12 @@ impl FileTokenStorage {
 #[derive(Clone)]
 pub struct MemoryTokenStorage(Arc<edgefirst_client::MemoryTokenStorage>);
 
+impl Default for MemoryTokenStorage {
+    fn default() -> Self {
+        MemoryTokenStorage(Arc::new(edgefirst_client::MemoryTokenStorage::new()))
+    }
+}
+
 #[pymethods]
 impl MemoryTokenStorage {
     /// Create a new MemoryTokenStorage.
@@ -7070,11 +7076,10 @@ impl Client {
                 .into());
             }
         };
-        Ok(self
-            .0
+        self.0
             .set_samples_group(dataset_id.0, group.as_deref(), &selection)
             .await
-            .map_err(invalid_as_value_error)?)
+            .map_err(invalid_as_value_error)
     }
 
     /// List the legacy free-form tags for a dataset (`tags.list_dataset`).
@@ -7668,8 +7673,7 @@ impl Client {
                 Ok(task
                     .join()
                     .map_err(|_| {
-                        edgefirst_client::Error::from(std::io::Error::new(
-                            std::io::ErrorKind::Other,
+                        edgefirst_client::Error::from(std::io::Error::other(
                             "sample_names worker thread panicked",
                         ))
                     })
@@ -7702,6 +7706,7 @@ impl Client {
     /// Returns:
     ///     List of Sample objects
     #[pyo3(signature = (dataset_id, annotation_set_id = None, annotation_types = vec![], groups = vec![], types = vec![FileType::Image], progress = None, version = None))]
+    #[allow(clippy::too_many_arguments)]
     pub fn samples<'py>(
         &self,
         dataset_id: Bound<'py, PyAny>,
@@ -8007,8 +8012,7 @@ impl Client {
                 }
                 task.join()
                     .map_err(|_| {
-                        edgefirst_client::Error::from(std::io::Error::new(
-                            std::io::ErrorKind::Other,
+                        edgefirst_client::Error::from(std::io::Error::other(
                             "populate_samples_with_concurrency worker thread panicked",
                         ))
                     })
@@ -8027,6 +8031,7 @@ impl Client {
     }
 
     #[pyo3(signature = (dataset_id, groups = vec![], types = vec![FileType::Image], output = ".".into(), flatten = false, progress = None, version = None))]
+    #[allow(clippy::too_many_arguments)]
     pub fn download_dataset<'py>(
         &self,
         dataset_id: Bound<'py, PyAny>,
@@ -8875,8 +8880,7 @@ impl Client {
                 Ok(Snapshot::with_client(
                     task.join()
                         .map_err(|_| {
-                            edgefirst_client::Error::from(std::io::Error::new(
-                                std::io::ErrorKind::Other,
+                            edgefirst_client::Error::from(std::io::Error::other(
                                 "create_snapshot worker thread panicked",
                             ))
                         })
@@ -8946,8 +8950,7 @@ impl Client {
                 Ok(Snapshot::with_client(
                     task.join()
                         .map_err(|_| {
-                            edgefirst_client::Error::from(std::io::Error::new(
-                                std::io::ErrorKind::Other,
+                            edgefirst_client::Error::from(std::io::Error::other(
                                 "create_snapshot_edgefirst_format worker thread panicked",
                             ))
                         })
@@ -9012,8 +9015,7 @@ impl Client {
                 Ok(task
                     .join()
                     .map_err(|_| {
-                        edgefirst_client::Error::from(std::io::Error::new(
-                            std::io::ErrorKind::Other,
+                        edgefirst_client::Error::from(std::io::Error::other(
                             "download_snapshot worker thread panicked",
                         ))
                     })
@@ -9022,7 +9024,7 @@ impl Client {
             None => Ok(self.download_snapshot_sync(snapshot_id, output, None)?),
         }
     }
-
+    #[allow(clippy::too_many_arguments)]
     #[tokio_wrap::sync]
     pub fn restore_snapshot<'py>(
         &self,
@@ -9433,7 +9435,7 @@ impl Client {
             .backfill_sample_dimensions(dataset_id.0, progress)
             .await
     }
-
+    #[allow(clippy::too_many_arguments)]
     #[tokio_wrap::sync]
     fn samples_sync<'py>(
         &self,
@@ -9503,7 +9505,7 @@ impl Client {
             )
             .await
     }
-
+    #[allow(clippy::too_many_arguments)]
     #[tokio_wrap::sync]
     fn download_dataset_sync<'py>(
         &self,
@@ -9648,6 +9650,12 @@ impl SamplesPopulateResult {
 
 #[pyclass(module = "edgefirst_client")]
 pub struct Annotation(edgefirst_client::Annotation);
+
+impl Default for Annotation {
+    fn default() -> Self {
+        Annotation(edgefirst_client::Annotation::new())
+    }
+}
 
 #[pymethods]
 impl Annotation {
@@ -10023,6 +10031,12 @@ impl Sample {
     }
 }
 
+impl Default for Sample {
+    fn default() -> Self {
+        Sample::without_client(edgefirst_client::Sample::new())
+    }
+}
+
 #[pymethods]
 impl Sample {
     /// Creates a new empty sample.
@@ -10075,7 +10089,7 @@ impl Sample {
         let location_data = self
             .inner
             .location
-            .get_or_insert_with(|| edgefirst_client::Location {
+            .get_or_insert(edgefirst_client::Location {
                 gps: None,
                 imu: None,
             });
@@ -10090,7 +10104,7 @@ impl Sample {
         let location_data = self
             .inner
             .location
-            .get_or_insert_with(|| edgefirst_client::Location {
+            .get_or_insert(edgefirst_client::Location {
                 gps: None,
                 imu: None,
             });
@@ -11295,8 +11309,8 @@ pub fn read_dataset_metadata(path: PathBuf) -> PyResult<DatasetMetadata> {
 #[cfg(feature = "polars")]
 #[tokio_wrap::sync]
 fn ade20k_to_arrow_sync(
-    root: &PathBuf,
-    output_path: &PathBuf,
+    root: &std::path::Path,
+    output_path: &std::path::Path,
     options: &edgefirst_client::ade20k::Ade20kToArrowOptions,
     progress: Option<mpsc::Sender<edgefirst_client::Progress>>,
 ) -> Result<usize, Error> {
