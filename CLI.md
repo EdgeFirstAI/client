@@ -1651,7 +1651,7 @@ List training sessions for the provided experiment ID (optional). Sessions are i
 
 ### training-session
 
-Retrieve training session information for the provided session ID.
+Retrieve training session information for the provided session ID, including the status of its task and the progress and latest message of each stage.
 
 **edgefirst-client training-session** [*OPTIONS*] *TRAINING_SESSION_ID*
 
@@ -1671,14 +1671,20 @@ Retrieve training session information for the provided session ID.
 **-a**, **\--artifacts**
 :   List available artifacts for the training session.
 
+**\--monitor**
+:   Follow the session's progress with a progress bar until it finishes, instead of reporting its current state and exiting. Exits non-zero if the session fails.
+
 **Example:**
 
 ```bash
-# Get basic session info
+# Report the session's current status and stage progress
 edgefirst-client training-session t-1a2b
 
 # Get session with model parameters
 edgefirst-client training-session 12345 --model --dataset
+
+# Attach to a running session and follow it to completion
+edgefirst-client training-session t-1a2b --monitor
 ```
 
 ### download-artifact
@@ -1743,32 +1749,50 @@ edgefirst-client upload-artifact t-1a2b ./final.pth \
 
 ### trainer-schemas
 
-List the trainer types available on the server. The reported schema type is used with the **trainer-schema** and **start-training-session** commands.
+List the trainer apps available on the server, one per line as `name: title (version)`. The name is used with the **trainer-schema** and **start-training-session** commands.
 
 **edgefirst-client trainer-schemas**
 
+**Example:**
+
+```bash
+edgefirst-client trainer-schemas
+```
+
 ### trainer-schema
 
-Show the parameter schema for a trainer type. The schema describes the hyperparameters accepted by **start-training-session \--param**, including defaults, ranges, and nested parameter groups.
+Show the parameters of a trainer app, one per line: the dotted path, the kind of input, and in parentheses whether it is required, its default, its range, its options, and the condition under which it applies. The paths are accepted by **start-training-session \--param**.
 
-**edgefirst-client trainer-schema** *SCHEMA_TYPE*
+**edgefirst-client trainer-schema** [*OPTIONS*] *APP*
 
 **Arguments:**
 
-*SCHEMA_TYPE*
-:   Trainer schema type (see the **trainer-schemas** command).
+*APP*
+:   Trainer app name or short name (see the **trainer-schemas** command).
+
+**Options:**
+
+**\--json**
+:   Print the parameters as a JSON array instead of text lines.
 
 **Example:**
 
 ```bash
 edgefirst-client trainer-schema modelpack
+edgefirst-client trainer-schema fusion --json
 ```
 
 ### start-training-session
 
-Launch a new training session for an experiment. The session trains on a single dataset using group-based train/validation splits. The dataset tag defaults to the latest tag and the split groups default to the dataset's standard **train** and **val** groups.
+Launch a new training session for an experiment. The session trains on a single dataset using group-based train/validation splits, and the split groups default to the dataset's standard **train** and **val** groups. The dataset tag defaults to the latest version tag, or the dataset's current state when it has none.
 
-**edgefirst-client start-training-session** [*OPTIONS*] **\--name** *NAME* **\--experiment-id** *ID* **\--trainer-type** *TYPE* **\--dataset-id** *ID* **\--annotation-set-id** *ID* *PROJECT_ID*
+By default Studio runs the session on its cloud runner: the session is submitted as an app job, the same route the web UI uses, and **\--trainer-type** names the app to run. Pass **\--local** for a user-managed session instead, where Studio records the session but schedules nothing and the caller runs the training loop itself.
+
+Before anything is submitted, a Studio-managed launch checks the parameters against the app's schema, filling unset parameters with its defaults, and checks with Studio that the experiment belongs to the project, the dataset holds the annotation set and both groups, a named tag exists, and the weights session holds the weights artifact. A user-managed launch (**\--local**) only nests the dotted **\--param** paths into objects. A malformed or repeated **\--param** is rejected in both modes. Each problem is printed on its own line as `path: message` and the command exits with status 2. Use **\--dry-run** to validate and print the request without submitting it.
+
+A launch is detached unless **\--monitor** is given: it prints the new session and task ids and exits, leaving the session running. Report on it later with **training-session** *SESSION_ID*, or follow it to completion with **training-session \--monitor** *SESSION_ID*.
+
+**edgefirst-client start-training-session** [*OPTIONS*] **\--name** *NAME* **\--experiment-id** *ID* **\--trainer-type** *APP* **\--dataset-id** *ID* **\--annotation-set-id** *ID* *PROJECT_ID*
 
 **Arguments:**
 
@@ -1783,8 +1807,8 @@ Launch a new training session for an experiment. The session trains on a single 
 **\--experiment-id** *ID*
 :   Experiment ID the session belongs to (required).
 
-**\--trainer-type** *TYPE*
-:   Trainer schema type (required, see **trainer-schemas**).
+**\--trainer-type** *APP*
+:   Trainer app name or short name (required, see **trainer-schemas**).
 
 **\--dataset-id** *ID*
 :   Dataset ID to train on (required).
@@ -1793,7 +1817,7 @@ Launch a new training session for an experiment. The session trains on a single 
 :   Annotation set ID providing the ground-truth labels (required).
 
 **\--tag** *TAG*
-:   Dataset tag to train against. Defaults to the latest tag; it is an error if the dataset has no tags and none is provided.
+:   Dataset tag to train against. Defaults to the latest version tag, or the dataset's current state when it has none.
 
 **\--train-group** *GROUP*
 :   Training split group name. Defaults to **train**.
@@ -1801,8 +1825,8 @@ Launch a new training session for an experiment. The session trains on a single 
 **\--val-group** *GROUP*
 :   Validation split group name. Defaults to **val**.
 
-**\--param** *KEY=VALUE*
-:   Trainer hyperparameter, repeatable. Values are parsed as JSON (numbers, booleans) and fall back to strings. See **trainer-schema** for accepted parameters.
+**\--param** *PATH=VALUE*
+:   Trainer parameter, repeatable. *PATH* is the dotted path shown by **trainer-schema**, e.g. `trainer.train.epochs=100`, and the value is coerced by the parameter's type. A whole group may be passed as a JSON object of parameter paths, e.g. `trainer={"train":{"epochs":10}}`; this is not a copy of a submitted payload. A path given more than once is an error. With **\--local** the paths are nested into objects and the values are not coerced. For an app with a training toggle, export-only is `--param trainer.train=false` together with **\--weights-session** and **\--weights-artifact**.
 
 **\--session-name** *NAME*
 :   Optional display name for the training session.
@@ -1813,24 +1837,55 @@ Launch a new training session for an experiment. The session trains on a single 
 **\--weights-session** *ID*
 :   Optional source training session ID for transfer-learning weights.
 
+**\--weights-artifact** *FILE*
+:   Artifact file of the weights session to start from, e.g. `best.keras`. Required with **\--weights-session** for a Studio-managed launch.
+
+**\--dry-run**
+:   Validate the launch and print the request that would be submitted, as JSON on stdout, without submitting it. The dataset tag and any warnings are printed to stderr. Exits with status 0 when the launch is valid and 2 when it fails validation.
+
 **\--local**
-:   Create a user-managed session. No cloud instance is provisioned; the caller runs the training loop and uploads artifacts/metrics.
+:   Create a user-managed session. Studio records the session but schedules nothing; the caller runs the training loop and uploads artifacts and metrics. The dotted **\--param** paths are nested into objects without schema checks, and **\--dry-run** prints the request that creates the session.
 
 **\--kubernetes**
-:   Schedule onto the organization's Kubernetes runner instead of a cloud instance.
+:   Schedule onto the organization's Kubernetes runner. No Studio server implements this, so the launch is refused.
 
 **\--monitor**
-:   Monitor the launched task's progress until completion.
+:   Stay attached after launching and follow the session's progress until it finishes. Without it the launch is detached.
+
+**Exit codes:**
+
+0
+:   The launch was submitted, or the dry run is valid.
+
+1
+:   Any other error. A single line `error: <message>` is printed to stderr.
+
+2
+:   The launch failed validation: a malformed or repeated **\--param**, an invalid parameter, or a failed Studio check. Nothing was submitted.
 
 **Example:**
 
 ```bash
-# Launch a cloud training session with the latest dataset tag
+# Check a launch without submitting it
+edgefirst-client start-training-session p-10 --name run1 \
+    --experiment-id exp-20 --trainer-type ultralytics \
+    --dataset-id ds-30 --annotation-set-id as-40 \
+    --param trainer.train.epochs=100 --param model.model_size=small --dry-run
+
+# Launch a cloud training session and follow it to completion
 edgefirst-client start-training-session p-123 \
     --name nightly-run --experiment-id exp-45 \
     --trainer-type modelpack \
     --dataset-id ds-678 --annotation-set-id as-910 \
-    --param epochs=100 --param batch_size=8 --monitor
+    --param trainer.train.epochs=100 --param trainer.train.batch_size=8 --monitor
+
+# Launch detached against a pinned tag, then follow it later
+edgefirst-client start-training-session p-123 \
+    --name nightly-run --experiment-id exp-45 \
+    --trainer-type modelpack \
+    --dataset-id ds-678 --annotation-set-id as-910 \
+    --tag v2.0
+edgefirst-client training-session t-1633 --monitor
 
 # Launch a user-managed session against a specific tag and groups
 edgefirst-client start-training-session p-123 \
@@ -2050,7 +2105,10 @@ List the validator schemas available on the server. Each schema describes the pa
 :   Success
 
 **1**
-:   General error (authentication failure, network error, invalid parameters)
+:   General error (authentication failure, network error, invalid parameters). A single line `error: <message>` is printed to stderr.
+
+**2**
+:   Invalid training launch parameters
 
 **101**
 :   Test failure (when running tests)

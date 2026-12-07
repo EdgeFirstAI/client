@@ -1779,38 +1779,36 @@ impl Display for NewValidationSession {
 /// Launches a new training session against a single dataset using
 /// group-based train/validation splits. When `train_group` / `val_group`
 /// are `None`, the dataset's default split groups (`"train"` / `"val"`)
-/// are used. When `tag_name` is `None`, the dataset's most recent tag is
-/// used.
+/// are used.
 ///
-/// The hyperparameters in `params` are trainer-specific; query the
-/// trainer's parameter schema with `Client::trainer_schema` (using a
-/// `schema_type` from `Client::trainer_schemas`) to discover the
-/// accepted parameter names, defaults, and ranges.
+/// The hyperparameters in `params` are app-specific; fetch the app with
+/// `Client::app` and list its parameters with `AppSchema::parameters`
+/// to discover the accepted paths, defaults, and ranges.
 ///
-/// Set `is_local: true` for a **user-managed** session: the session row
-/// is created and fully usable for artifact/metric uploads, but no cloud
-/// instance is provisioned — the caller runs the training loop
-/// themselves. `is_kubernetes: true` schedules onto the organization's
-/// Kubernetes runner; with both flags false the server provisions a
-/// cloud (AWS EC2) instance.
+/// By default the session runs on Studio's cloud runner. Set
+/// `is_local: true` for a **user-managed** session: the session row is
+/// created and fully usable for artifact/metric uploads, but nothing is
+/// scheduled — the caller runs the training loop themselves.
 #[derive(Debug, Clone)]
 pub struct StartTrainingRequest {
-    /// Project owning the experiment and dataset.
+    /// Project owning the experiment. A Studio-managed launch checks it
+    /// against the experiment's project.
     pub project_id: ProjectID,
     /// Name for the session's background task.
     pub name: String,
     /// Experiment (trainer) the session belongs to.
     pub experiment_id: ExperimentID,
-    /// Trainer schema type (e.g. `"modelpack"`), from
-    /// `Client::trainer_schemas`.
+    /// Name of the app to run, either its exact name or its short name (see
+    /// `Client::app`).
     pub trainer_type: String,
     /// Dataset to train on.
     pub dataset_id: DatasetID,
     /// Annotation set providing the ground-truth labels.
     pub annotation_set_id: AnnotationSetID,
-    /// Dataset tag to train against; `None` selects the latest tag (resolved
-    /// via the legacy [`Tag`]/`Client::dataset_tags` list, not
-    /// [`VersionTag`]/`Client::version_tag_list`).
+    /// Dataset version tag to train against. `None` selects the dataset's
+    /// latest version tag, or HEAD when it has none, in both modes.
+    /// `Some("")` selects HEAD. A Studio-managed launch checks that a named
+    /// tag is one of the dataset's version tags.
     pub tag_name: Option<String>,
     /// Training split group name; `None` uses the default `"train"`.
     pub train_group: Option<String>,
@@ -1823,26 +1821,37 @@ pub struct StartTrainingRequest {
     pub session_description: Option<String>,
     /// Optional source session for transfer-learning weights.
     pub weights_session: Option<TrainingSessionID>,
-    /// Trainer hyperparameters, keyed by schema parameter name.
+    /// Artifact file in `weights_session` to use as the starting weights;
+    /// required together with `weights_session` for a Studio-managed launch.
+    pub weights_artifact: Option<String>,
+    /// Trainer parameters keyed by dotted parameter path (for example
+    /// `"trainer.train.epochs"`). A group key with a [`Parameter::Object`]
+    /// value is also accepted. A Studio-managed launch checks them against
+    /// the app's schema and fills unset parameters with its defaults; a
+    /// user-managed launch (`is_local`) only nests the dotted keys into
+    /// objects.
     pub params: HashMap<String, Parameter>,
-    /// Create a user-managed session (no cloud instance).
+    /// Create a user-managed session: Studio records the session but
+    /// schedules nothing, and the caller runs the training loop and reports
+    /// progress, metrics and artifacts itself. `false` submits the session
+    /// to Studio's cloud runner.
     pub is_local: bool,
-    /// Schedule onto the organization's Kubernetes runner.
+    /// Schedule onto the organization's Kubernetes runner. No Studio server
+    /// implements this, so a launch that sets it is refused with
+    /// [`Error::InvalidParameters`].
     pub is_kubernetes: bool,
 }
 
 /// Result of [`client::Client::start_training_session`].
 ///
-/// Studio's `cloud.server.start` returns the freshly-created
-/// `BackgroundTask` row. `task_id` can be polled via `Client::task_info`
-/// to monitor the launch; `session_id` is the handle to the new training
+/// `task_id` can be polled via `Client::task_info` for the session's status
+/// and per-stage progress; `session_id` is the handle to the new training
 /// session (for `Client::training_session`,
 /// `Client::update_training_session`, and
 /// `Client::delete_training_sessions`).
 ///
-/// `session_id` is `Option` because the same endpoint also returns
-/// non-trainer tasks and those don't populate `train_session_id`; for a
-/// `type = "trainer"` launch it is always populated.
+/// `session_id` is `None` when the launch creates no training session; a
+/// trainer launch always populates it.
 #[derive(Deserialize, Debug, Clone)]
 pub struct NewTrainingSession {
     #[serde(rename = "id")]
@@ -2958,6 +2967,18 @@ pub enum SchemaFieldType {
     /// Server-side metadata entry (machine image, entrypoint); not a
     /// user-facing parameter.
     Info,
+    /// Studio experiment reference.
+    Experiment,
+    /// Reference to a stored weights artifact.
+    Weights,
+    /// Studio snapshot reference.
+    Snapshot,
+    /// Environment variable entries.
+    Env,
+    /// Selection from a Studio-provided list.
+    Selection,
+    /// Artifact list.
+    Artifacts,
     /// Any type this client version does not recognize.
     #[serde(other)]
     Unknown,
@@ -3000,12 +3021,12 @@ pub struct SchemaOption {
 /// to discover parameter names, defaults, and valid ranges before
 /// launching a session with `Client::start_training_session`.
 ///
-/// Deserialization is tolerant: unknown JSON keys are ignored and most
-/// fields are optional, so schema evolution on the server does not break
-/// this client.
+/// Unknown JSON keys are kept in [`SchemaField::extra`] and most fields are
+/// optional.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct SchemaField {
-    /// Parameter name — the key to use in the launch `params` map.
+    /// Parameter name; one segment of the dotted path used as a key in the
+    /// launch `params` map.
     #[serde(default, deserialize_with = "lenient_string")]
     pub name: Option<String>,
     /// Human-readable label; non-string labels are coerced to strings.
@@ -3063,6 +3084,13 @@ pub struct SchemaField {
     /// Slider fields: number of slider handles (1 = value, 2 = range).
     #[serde(default)]
     pub values: Option<Vec<Parameter>>,
+    /// Show nested `children` when a `bool` field is false instead of true.
+    #[serde(default)]
+    pub show_on_false: bool,
+    /// Every key not modelled by another field (e.g. `job-q`,
+    /// `model_type`, `artifacts_filter`).
+    #[serde(flatten, default)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 /// A validator parameter schema, as returned by

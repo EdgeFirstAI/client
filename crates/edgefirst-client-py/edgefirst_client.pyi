@@ -388,6 +388,18 @@ ParameterDict = Dict[
 
 class Error(Exception): ...
 
+class ParameterValidationError(ValueError):
+    """A training launch failed validation.
+
+    Raised by :py:meth:`Client.start_training_session` and
+    :py:meth:`Client.preview_training_session` before anything is
+    submitted. The message lists every problem found.
+    """
+
+    issues: List[Tuple[str, str]]
+    """A ``(path, message)`` pair for each problem, at the parameter path
+    or request field (such as ``dataset_id``) it concerns."""
+
 class ProjectID:
     """Unique identifier for a project within EdgeFirst Studio.
 
@@ -4472,6 +4484,171 @@ class SchemaOption:
         """Nested fields revealed when this option is selected."""
         ...
 
+class App:
+    """A Studio app: its identity, listing flags and parameter schema.
+
+    Returned by :py:meth:`Client.apps` and :py:meth:`Client.app`.
+    """
+
+    @property
+    def name(self) -> str:
+        """Unique app name."""
+        ...
+
+    @property
+    def title(self) -> str:
+        """Display title."""
+        ...
+
+    @property
+    def version(self) -> str:
+        """App version string."""
+        ...
+
+    @property
+    def app_type(self) -> str:
+        """App type, for example ``"trainer"``."""
+        ...
+
+    @property
+    def description(self) -> str:
+        """Short description."""
+        ...
+
+    @property
+    def docs(self) -> str:
+        """Documentation URL."""
+        ...
+
+    @property
+    def author(self) -> str:
+        """App author."""
+        ...
+
+    @property
+    def is_hidden(self) -> bool:
+        """Whether the app is hidden from listings."""
+        ...
+
+    @property
+    def user_launchable(self) -> bool:
+        """Whether users may launch the app."""
+        ...
+
+    @property
+    def schema(self) -> AppSchema:
+        """The app's parameter schema."""
+        ...
+
+class AppSchema:
+    """The parameter schema of an :py:class:`App`."""
+
+    def parameters(self) -> List[AppParameter]:
+        """Every settable parameter in schema order, addressed by dotted
+        path."""
+        ...
+
+class AppParameter:
+    """A settable parameter of an app, addressed by its dotted ``path``.
+
+    The ``path`` is the key to use in the ``params`` dict of
+    :py:meth:`Client.start_training_session`.
+    """
+
+    @property
+    def path(self) -> str:
+        """Dotted path of the parameter."""
+        ...
+
+    @property
+    def kind(self) -> str:
+        """Input kind as a lowercase string (``"int"``, ``"select"``,
+        ...)."""
+        ...
+
+    @property
+    def label(self) -> Optional[str]:
+        """Display label."""
+        ...
+
+    @property
+    def description(self) -> Optional[str]:
+        """Longer description."""
+        ...
+
+    @property
+    def default(self) -> Optional[Parameter]:
+        """Default value applied when the parameter is not set."""
+        ...
+
+    @property
+    def min(self) -> Optional[float]:
+        """Minimum value."""
+        ...
+
+    @property
+    def max(self) -> Optional[float]:
+        """Maximum value."""
+        ...
+
+    @property
+    def step(self) -> Optional[float]:
+        """Step size."""
+        ...
+
+    @property
+    def options(self) -> List[Parameter]:
+        """Option values of a select parameter."""
+        ...
+
+    @property
+    def multi_select(self) -> bool:
+        """Whether several options may be chosen."""
+        ...
+
+    @property
+    def required(self) -> bool:
+        """Whether a value is required."""
+        ...
+
+    @property
+    def condition(self) -> Optional[Dict[str, Any]]:
+        """Condition under which the parameter applies: ``None``,
+        ``{"kind": "toggle", "path": ..., "on": ...}`` or
+        ``{"kind": "option", "path": ..., "value": ...}``."""
+        ...
+
+class TrainingLaunchPlan:
+    """A validated training launch returned by
+    :py:meth:`Client.preview_training_session`."""
+
+    @property
+    def app(self) -> Optional[App]:
+        """The app that runs the session; ``None`` for a user-managed
+        launch."""
+        ...
+
+    @property
+    def method(self) -> str:
+        """RPC method that submits the launch."""
+        ...
+
+    @property
+    def request(self) -> Dict[str, Any]:
+        """Exact RPC parameters the launch submits."""
+        ...
+
+    @property
+    def dataset_tag(self) -> Optional[str]:
+        """Dataset version tag the session trains on; ``None`` is the
+        dataset's current state."""
+        ...
+
+    @property
+    def warnings(self) -> List[str]:
+        """Problems that do not prevent the launch."""
+        ...
+
 class SchemaField:
     """A single field descriptor from a trainer or validator schema.
 
@@ -7794,9 +7971,8 @@ class Client:
     def trainer_schemas(self) -> List[TrainerSchemaInfo]:
         """List the trainer types available on the server.
 
-        Pass a returned ``schema_type`` to :py:meth:`trainer_schema`
-        for the full parameter schema, or to
-        :py:meth:`start_training_session` when launching.
+        Deprecated: use :py:meth:`apps` and :py:meth:`app`. Emits a
+        ``DeprecationWarning``.
 
         Returns:
             List[TrainerSchemaInfo]: The trainer type catalog.
@@ -7809,10 +7985,8 @@ class Client:
     def trainer_schema(self, schema_type: str) -> List[SchemaField]:
         """Fetch the parameter schema for a specific trainer type.
 
-        The returned fields describe the hyperparameters the trainer
-        accepts — names, defaults, ranges and nested groups — which map
-        onto the ``params`` dict of
-        :py:meth:`start_training_session`.
+        Deprecated: use :py:meth:`app` and ``App.schema.parameters()``.
+        Emits a ``DeprecationWarning``.
 
         Args:
             schema_type: Trainer schema type from
@@ -7823,6 +7997,39 @@ class Client:
 
         Raises:
             Error: If the schema type is unknown or the request fails.
+        """
+        ...
+
+    def apps(self, app_type: Optional[str] = None) -> List[App]:
+        """List Studio apps.
+
+        Args:
+            app_type: App type to filter on (e.g. ``"trainer"``), or
+                ``None`` for every app.
+
+        Returns:
+            List[App]: The matching apps.
+
+        Raises:
+            Error: If the request fails.
+        """
+        ...
+
+    def app(self, name: str) -> App:
+        """Fetch an app by exact name or short name.
+
+        A short name such as ``"ultralytics"`` resolves to the unique
+        trainer app whose name ends with ``-ultralytics``.
+
+        Args:
+            name: App name or short name.
+
+        Returns:
+            App: The app, including its parameter schema.
+
+        Raises:
+            Error: ``InvalidParameters`` if no app or several apps
+                match; otherwise if the request fails.
         """
         ...
 
@@ -7858,34 +8065,43 @@ class Client:
         weights_session: Optional[TrainingSessionUID] = None,
         is_local: bool = False,
         is_kubernetes: bool = False,
+        weights_artifact: Optional[str] = None,
     ) -> "NewTrainingSession":
-        """Launch a new training session (Studio ``cloud.server.start``).
+        """Launch a new training session.
 
-        The session trains on a single dataset using group-based
-        train/validation splits. ``tag_name`` defaults to the dataset's
-        latest tag (it is an error if the dataset has no tags and no
-        tag is named); ``train_group`` / ``val_group`` default to the
-        dataset's standard ``train`` / ``val`` groups.
+        Studio runs the session on its cloud runner by default, with
+        ``trainer_type`` naming the app to run. The session trains on a
+        single dataset using group-based train/validation splits.
 
         Pass ``is_local=True`` to create a **user-managed** session:
-        the DB row is created but no cloud instance is provisioned —
-        the caller runs the training loop and uploads
-        artifacts/metrics. Cleanup is via
-        :py:meth:`delete_training_sessions`.
+        Studio records the session but schedules nothing; the caller
+        runs the training loop and uploads artifacts/metrics. Cleanup
+        is via :py:meth:`delete_training_sessions`.
+
+        Returns as soon as the session is launched. Poll the returned
+        ``task_id`` with :py:meth:`task_info` for status and per-stage
+        progress.
 
         Args:
             project_id: Project owning the experiment and dataset.
             name: Name for the training task.
             experiment_id: Experiment the session belongs to.
-            trainer_type: Trainer schema type from
-                :py:meth:`trainer_schemas` (e.g. ``"modelpack"``).
+            trainer_type: Name of the app to run, from :py:meth:`apps`
+                (e.g. ``"modelpack"``).
             dataset_id: Dataset to train on.
             annotation_set_id: Annotation set providing the
                 ground-truth labels.
-            params: Trainer hyperparameters keyed by schema parameter
-                name; see :py:meth:`trainer_schema`.
-            tag_name: Dataset tag to train against; defaults to the
-                latest tag.
+            params: Dict of dotted parameter path to value, e.g.
+                ``{"trainer.train.epochs": 100}``, with Python scalars
+                or strings as values. A Studio-managed launch checks
+                them against the app's schema and fills unset
+                parameters with its defaults; see :py:meth:`app` for
+                the accepted paths. A user-managed launch only nests
+                the dotted paths into objects.
+            tag_name: Dataset tag to train against. Defaults to the
+                dataset's latest version tag, or the dataset's current
+                state when it has no tags; ``""`` selects the current
+                state.
             train_group: Training split group name; defaults to
                 ``"train"``.
             val_group: Validation split group name; defaults to
@@ -7894,19 +8110,103 @@ class Client:
             session_description: Optional session description.
             weights_session: Optional source training session for
                 transfer-learning weights.
-            is_local: ``True`` for a user-managed session with no
-                cloud provisioning.
-            is_kubernetes: ``True`` to schedule onto the
-                organization's Kubernetes runner.
+            is_local: ``True`` for a user-managed session that Studio
+                records but does not schedule.
+            is_kubernetes: Not supported by any Studio server; ``True``
+                is refused.
+            weights_artifact: Name of the artifact to load from
+                ``weights_session``.
 
         Returns:
             NewTrainingSession: Backing task id and the freshly-minted
             ``TrainingSessionID``.
 
         Raises:
-            Error: ``InvalidParameters`` if the dataset has no tags
-                and no ``tag_name`` was provided; ``PermissionDenied``
-                if the caller can't write to the target project.
+            ParameterValidationError: The launch failed validation;
+                ``issues`` lists every problem: malformed or
+                conflicting ``params`` paths and, for a Studio-managed
+                launch, invalid parameters and failed Studio checks of
+                the experiment, project, dataset, annotation set,
+                groups, tag and weights. Nothing is submitted.
+            ValueError: ``is_kubernetes`` is set, or the
+                ``trainer_type`` of a Studio-managed launch matches no
+                app or several apps.
+            Error: ``PermissionDenied`` if the caller can't write to
+                the target project; otherwise if a request fails.
+        """
+        ...
+
+    def preview_training_session(
+        self,
+        project_id: ProjectUID,
+        name: str,
+        experiment_id: ExperimentUID,
+        trainer_type: str,
+        dataset_id: DatasetUID,
+        annotation_set_id: AnnotationSetUID,
+        params: Dict[str, Any] = {},
+        tag_name: Optional[str] = None,
+        train_group: Optional[str] = None,
+        val_group: Optional[str] = None,
+        session_name: Optional[str] = None,
+        session_description: Optional[str] = None,
+        weights_session: Optional[TrainingSessionUID] = None,
+        is_local: bool = False,
+        is_kubernetes: bool = False,
+        weights_artifact: Optional[str] = None,
+    ) -> TrainingLaunchPlan:
+        """Validate a training launch without submitting it.
+
+        Takes the same arguments as :py:meth:`start_training_session`
+        and runs the same checks.
+
+        Args:
+            project_id: Project owning the experiment and dataset.
+            name: Name for the training task.
+            experiment_id: Experiment the session belongs to.
+            trainer_type: Name of the app to run, from :py:meth:`apps`
+                (e.g. ``"modelpack"``).
+            dataset_id: Dataset to train on.
+            annotation_set_id: Annotation set providing the
+                ground-truth labels.
+            params: Dict of dotted parameter path to value, e.g.
+                ``{"trainer.train.epochs": 100}``, with Python scalars
+                or strings as values. A Studio-managed launch checks
+                them against the app's schema and fills unset
+                parameters with its defaults; see :py:meth:`app` for
+                the accepted paths. A user-managed launch only nests
+                the dotted paths into objects.
+            tag_name: Dataset tag to train against. Defaults to the
+                dataset's latest version tag, or the dataset's current
+                state when it has no tags; ``""`` selects the current
+                state.
+            train_group: Training split group name; defaults to
+                ``"train"``.
+            val_group: Validation split group name; defaults to
+                ``"val"``.
+            session_name: Optional display name for the session.
+            session_description: Optional session description.
+            weights_session: Optional source training session for
+                transfer-learning weights.
+            is_local: ``True`` for a user-managed session that Studio
+                records but does not schedule.
+            is_kubernetes: Not supported by any Studio server; ``True``
+                is refused.
+            weights_artifact: Name of the artifact to load from
+                ``weights_session``.
+
+        Returns:
+            TrainingLaunchPlan: The exact request the launch would
+            submit, the resolved dataset tag and any warnings.
+
+        Raises:
+            ParameterValidationError: The launch failed validation;
+                ``issues`` lists every problem, as for
+                :py:meth:`start_training_session`.
+            ValueError: ``is_kubernetes`` is set, or the
+                ``trainer_type`` of a Studio-managed launch matches no
+                app or several apps.
+            Error: If a request fails.
         """
         ...
 
