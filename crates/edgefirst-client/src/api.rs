@@ -1847,8 +1847,8 @@ pub struct StartTrainingRequest {
 /// `Client::update_training_session`, and
 /// `Client::delete_training_sessions`).
 ///
-/// `session_id` is `Option` because a launch that creates no training
-/// session reports none; a trainer launch always populates it.
+/// `session_id` is `None` when the launch creates no training session; a
+/// trainer launch always populates it.
 #[derive(Deserialize, Debug, Clone)]
 pub struct NewTrainingSession {
     #[serde(rename = "id")]
@@ -3018,9 +3018,8 @@ pub struct SchemaOption {
 /// to discover parameter names, defaults, and valid ranges before
 /// launching a session with `Client::start_training_session`.
 ///
-/// Deserialization is tolerant: unknown JSON keys are kept in
-/// [`SchemaField::extra`] and most fields are optional, so schema evolution
-/// on the server does not break this client.
+/// Unknown JSON keys are kept in [`SchemaField::extra`] and most fields are
+/// optional.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct SchemaField {
     /// Parameter name — the key to use in the launch `params` map.

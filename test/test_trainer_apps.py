@@ -3,12 +3,8 @@
 # Copyright © 2026 Au-Zone Technologies. All Rights Reserved.
 
 """
-Credential-free tests for the app catalogue and training launch preview.
-
-A local JSON-RPC server stands in for Studio and serves the app fixtures
-shared with the Rust tests. The server runs in a child process: the binding
-blocks while holding the GIL, so a server thread in this process could never
-answer.
+Credential-free tests for the app catalogue and training launch preview,
+served by a local JSON-RPC stub running in a child process.
 """
 
 import base64
@@ -36,7 +32,7 @@ def _b64(data: bytes) -> str:
     return base64.b64encode(data).decode().rstrip("=")
 
 
-# Unsigned JWT with a far-future exp, so the client never tries to renew it.
+# Unsigned JWT with a far-future exp.
 FAKE_JWT = ".".join(
     (
         _b64(b'{"alg":"none","typ":"JWT"}'),

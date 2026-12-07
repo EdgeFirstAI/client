@@ -4796,12 +4796,8 @@ async fn handle_task(client: &Client, task_id: String, monitor: bool) -> Result<
     }
 }
 
-/// Whether a task has reached a terminal state.
-///
-/// A task's status reports the status of its current stage, so a stage
-/// finishing reads as "complete" while later stages are still pending. Only
-/// an end date later than the creation date marks the task itself as
-/// finished; a failure status is terminal on its own.
+/// Whether a task has reached a terminal state: a failure status, or an end
+/// date later than its creation date.
 fn task_finished(info: &TaskInfo) -> bool {
     let failed = matches!(
         info.status()
@@ -7957,8 +7953,6 @@ mod tests {
 
     #[test]
     fn a_finished_stage_does_not_finish_the_task() {
-        // `status` carries the current stage's status, so a stage reaching
-        // "complete" while later stages are pending must not end a monitor.
         assert!(!task_finished(&task_info("complete", UNFINISHED)));
         assert!(!task_finished(&task_info("completed", UNFINISHED)));
         assert!(!task_finished(&task_info("done", UNFINISHED)));
