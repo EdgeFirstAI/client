@@ -3,9 +3,10 @@
 
 use clap::{ArgGroup, Parser, Subcommand};
 use edgefirst_client::{
-    AnnotationSetID, AnnotationType, Client, Dataset, DatasetID, Error, FileType, GroupSummary,
-    Parameter, Progress, SampleSelection, SchemaField, SnapshotID, SplitReport, SplitScope,
-    SplitTarget, StartTrainingRequest, TaskID, TaskInfo, TrainingSession,
+    AnnotationSetID, AnnotationType, AppParameter, Client, Dataset, DatasetID, Error, FileType,
+    GroupSummary, Parameter, ParameterCondition, ParameterIssue, Progress, SampleSelection,
+    SchemaField, SnapshotID, SplitReport, SplitScope, SplitTarget, StartTrainingRequest, TaskID,
+    TaskInfo, TrainingSession,
 };
 use inquire::{Password, PasswordDisplayMode};
 use std::{
@@ -489,8 +490,10 @@ enum Command {
     },
     /// Launch a new training session for an experiment.  The session trains
     /// on a single dataset using group-based train/validation splits.  The
-    /// dataset tag defaults to the latest tag and the split groups default
-    /// to the dataset's standard "train" and "val" groups.
+    /// dataset tag defaults to the latest version tag, or the dataset's
+    /// current state when it has none, and the split groups default to the
+    /// dataset's standard "train" and "val" groups.  Use --dry-run to
+    /// validate the launch and print the request without submitting it.
     StartTrainingSession {
         /// Project ID owning the experiment and dataset
         project_id: String,
@@ -503,7 +506,7 @@ enum Command {
         #[clap(long)]
         experiment_id: String,
 
-        /// Trainer schema type (see trainer-schemas command)
+        /// Trainer app name or short name (see trainer-schemas command)
         #[clap(long)]
         trainer_type: String,
 
@@ -515,7 +518,8 @@ enum Command {
         #[clap(long)]
         annotation_set_id: String,
 
-        /// Dataset tag to train against, defaults to the latest tag
+        /// Dataset tag to train against, defaults to the latest version tag
+        /// or the dataset's current state when it has none
         #[clap(long)]
         tag: Option<String>,
 
@@ -527,12 +531,12 @@ enum Command {
         #[clap(long)]
         val_group: Option<String>,
 
-        /// Trainer hyperparameters as KEY=VALUE, repeatable.  Values are
-        /// parsed as JSON and fall back to strings.  For a cloud session
-        /// KEY is a schema group and VALUE a JSON object of its
-        /// parameters, e.g. trainer={"epochs":100}.  See the
-        /// trainer-schema command for groups and parameters.
-        #[clap(long = "param", value_name = "KEY=VALUE")]
+        /// Trainer parameter as PATH=VALUE, repeatable.  PATH is the dotted
+        /// path shown by the trainer-schema command, e.g.
+        /// trainer.train.epochs=100.  The value is coerced by the parameter
+        /// type; a JSON object sets a whole group, e.g.
+        /// trainer={"train":{"epochs":10}}.
+        #[clap(long = "param", value_name = "PATH=VALUE")]
         params: Vec<String>,
 
         /// Optional display name for the training session
@@ -546,6 +550,17 @@ enum Command {
         /// Optional source training session ID for transfer-learning weights
         #[clap(long)]
         weights_session: Option<String>,
+
+        /// Artifact file of the weights session to start from, e.g.
+        /// model.onnx
+        #[clap(long, value_name = "FILE")]
+        weights_artifact: Option<String>,
+
+        /// Validate the launch and print the request that would be
+        /// submitted, then exit without submitting.  Exits with status 2
+        /// when a parameter is invalid.
+        #[clap(long)]
+        dry_run: bool,
 
         /// Create a user-managed session: Studio records the session but
         /// schedules nothing, and the caller runs the training loop and
@@ -587,15 +602,19 @@ enum Command {
         #[clap(required = true)]
         session_ids: Vec<String>,
     },
-    /// List the trainer types available on the server.  The reported schema
-    /// type is used with the trainer-schema and start-training-session
-    /// commands.
+    /// List the trainer apps available on the server.  The reported name is
+    /// used with the trainer-schema and start-training-session commands.
     TrainerSchemas,
-    /// Show the parameter schema for a trainer type.  The schema describes
-    /// the hyperparameters accepted by start-training-session --param.
+    /// Show the parameters of a trainer app, one per line with its dotted
+    /// path, type and constraints.  The paths are accepted by
+    /// start-training-session --param.
     TrainerSchema {
-        /// Trainer schema type (see trainer-schemas command)
-        schema_type: String,
+        /// Trainer app name or short name (see trainer-schemas command)
+        app: String,
+
+        /// Print the parameters as JSON
+        #[clap(long)]
+        json: bool,
     },
     /// List all tasks for the current user.
     Tasks {
@@ -4427,21 +4446,99 @@ async fn handle_upload_artifact(
     Ok(())
 }
 
-/// Parse a repeatable `--param KEY=VALUE` argument.  Values are parsed as
+/// Parse a repeatable `--param PATH=VALUE` argument.  Values are parsed as
 /// JSON so numbers and booleans keep their types; anything that isn't
 /// valid JSON is treated as a plain string.
 fn parse_param(arg: &str) -> Result<(String, Parameter), Error> {
     let (key, value) = arg.split_once('=').ok_or_else(|| {
-        Error::InvalidParameters(format!("expected KEY=VALUE for --param, got '{arg}'"))
+        Error::InvalidParameters(format!("expected PATH=VALUE for --param, got '{arg}'"))
     })?;
     if key.is_empty() {
         return Err(Error::InvalidParameters(format!(
-            "expected KEY=VALUE for --param, got '{arg}'"
+            "expected PATH=VALUE for --param, got '{arg}'"
         )));
     }
     let param = serde_json::from_str::<Parameter>(value)
         .unwrap_or_else(|_| Parameter::String(value.to_owned()));
     Ok((key.to_owned(), param))
+}
+
+/// Parse every `--param` argument, rejecting a path given more than once.
+fn parse_params(args: &[String]) -> Result<std::collections::HashMap<String, Parameter>, Error> {
+    let mut params = std::collections::HashMap::new();
+    for arg in args {
+        let (key, value) = parse_param(arg)?;
+        if params.contains_key(&key) {
+            return Err(Error::InvalidParameters(format!(
+                "--param {key} given more than once"
+            )));
+        }
+        params.insert(key, value);
+    }
+    Ok(params)
+}
+
+/// Name a request field as the CLI argument that sets it.
+fn request_field_flag(path: &str) -> &str {
+    match path {
+        "project_id" => "PROJECT_ID",
+        "trainer_type" => "--trainer-type",
+        "experiment_id" => "--experiment-id",
+        "dataset_id" => "--dataset-id",
+        "annotation_set_id" => "--annotation-set-id",
+        "tag_name" => "--tag",
+        "train_group" => "--train-group",
+        "val_group" => "--val-group",
+        "weights_session" => "--weights-session",
+        "weights_artifact" => "--weights-artifact",
+        other => other,
+    }
+}
+
+/// Render launch issues one per line as `path: message`.
+fn render_issues(issues: &[ParameterIssue]) -> String {
+    issues
+        .iter()
+        .map(|i| format!("{}: {}", request_field_flag(&i.path), i.message))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn json_text<T: serde::Serialize>(value: &T) -> String {
+    serde_json::to_string(value).unwrap_or_else(|_| "null".to_owned())
+}
+
+/// Render an app parameter as `path [kind] (details)`.
+fn render_parameter(p: &AppParameter) -> String {
+    let kind = json_text(&p.kind);
+    let mut details = Vec::new();
+    if p.required {
+        details.push("required".to_owned());
+    }
+    if let Some(default) = &p.default {
+        details.push(format!("default: {}", json_text(default)));
+    }
+    if let (Some(min), Some(max)) = (p.min, p.max) {
+        details.push(format!("range: {min}..{max}"));
+    }
+    if !p.options.is_empty() {
+        let options = p.options.iter().map(json_text).collect::<Vec<_>>();
+        details.push(format!("options: [{}]", options.join(", ")));
+    }
+    match &p.condition {
+        Some(ParameterCondition::Toggle { path, on }) => {
+            details.push(format!("when {path} is {}", if *on { "on" } else { "off" }));
+        }
+        Some(ParameterCondition::Option { path, value }) => {
+            details.push(format!("when {path} = {}", json_text(value)));
+        }
+        None => {}
+    }
+    let mut line = format!("{} [{}]", p.path, kind.trim_matches('"'));
+    if !details.is_empty() {
+        line.push_str(&format!(" ({})", details.join(", ")));
+    }
+    line
 }
 
 struct StartTrainingSessionArgs {
@@ -4458,20 +4555,29 @@ struct StartTrainingSessionArgs {
     session_name: Option<String>,
     session_description: Option<String>,
     weights_session: Option<String>,
+    weights_artifact: Option<String>,
+    dry_run: bool,
     local: bool,
     kubernetes: bool,
     monitor: bool,
+}
+
+/// Print launch issues and exit with status 2; other errors pass through.
+fn exit_on_issues<T>(result: Result<T, Error>) -> Result<T, Error> {
+    match result {
+        Err(Error::ParameterValidation(issues)) => {
+            eprintln!("{}", render_issues(&issues));
+            std::process::exit(2);
+        }
+        other => other,
+    }
 }
 
 async fn handle_start_training_session(
     client: &Client,
     args: StartTrainingSessionArgs,
 ) -> Result<(), Error> {
-    let mut params = std::collections::HashMap::new();
-    for arg in &args.params {
-        let (key, value) = parse_param(arg)?;
-        params.insert(key, value);
-    }
+    let params = parse_params(&args.params)?;
 
     let request = StartTrainingRequest {
         project_id: args.project_id.try_into()?,
@@ -4486,13 +4592,29 @@ async fn handle_start_training_session(
         session_name: args.session_name,
         session_description: args.session_description,
         weights_session: args.weights_session.map(TryInto::try_into).transpose()?,
-        weights_artifact: None,
+        weights_artifact: args.weights_artifact,
         params,
         is_local: args.local,
         is_kubernetes: args.kubernetes,
     };
 
-    let session = client.start_training_session(request).await?;
+    if args.dry_run {
+        let plan = exit_on_issues(client.preview_training_session(&request).await)?;
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&plan.request).map_err(Error::from)?
+        );
+        match &plan.dataset_tag {
+            Some(tag) => eprintln!("Dataset tag: {tag}"),
+            None => eprintln!("Dataset tag: none (HEAD)"),
+        }
+        for warning in &plan.warnings {
+            eprintln!("Warning: {warning}");
+        }
+        return Ok(());
+    }
+
+    let session = exit_on_issues(client.start_training_session(request).await)?;
     println!("Started training session {}", session);
 
     if args.monitor {
@@ -4544,23 +4666,9 @@ async fn handle_delete_training_sessions(
     Ok(())
 }
 
-#[allow(deprecated)]
 async fn handle_trainer_schemas(client: &Client) -> Result<(), Error> {
-    for schema in client.trainer_schemas().await? {
-        // Older servers may omit schema_type/label; fall back to the
-        // trainer name so the printed type is always usable with the
-        // trainer-schema and start-training-session commands.
-        let schema_type = if schema.schema_type.is_empty() {
-            &schema.name
-        } else {
-            &schema.schema_type
-        };
-        let label = if schema.label.is_empty() {
-            &schema.name
-        } else {
-            &schema.label
-        };
-        println!("{}: {} ({})", schema_type, label, schema.name);
+    for app in client.apps(Some("trainer")).await? {
+        println!("{}: {} ({})", app.name, app.title, app.version);
     }
     Ok(())
 }
@@ -4612,10 +4720,18 @@ fn print_schema_fields(fields: &[SchemaField], indent: usize) {
     }
 }
 
-#[allow(deprecated)]
-async fn handle_trainer_schema(client: &Client, schema_type: String) -> Result<(), Error> {
-    let fields = client.trainer_schema(&schema_type).await?;
-    print_schema_fields(&fields, 0);
+async fn handle_trainer_schema(client: &Client, app: &str, json: bool) -> Result<(), Error> {
+    let parameters = client.app(app).await?.schema.parameters();
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&parameters).map_err(Error::from)?
+        );
+    } else {
+        for parameter in &parameters {
+            println!("{}", render_parameter(parameter));
+        }
+    }
     Ok(())
 }
 
@@ -7581,6 +7697,8 @@ async fn main() -> Result<(), Error> {
             session_name,
             session_description,
             weights_session,
+            weights_artifact,
+            dry_run,
             local,
             kubernetes,
             monitor,
@@ -7601,6 +7719,8 @@ async fn main() -> Result<(), Error> {
                     session_name,
                     session_description,
                     weights_session,
+                    weights_artifact,
+                    dry_run,
                     local,
                     kubernetes,
                     monitor,
@@ -7617,7 +7737,7 @@ async fn main() -> Result<(), Error> {
             handle_delete_training_sessions(&client, session_ids).await
         }
         Command::TrainerSchemas => handle_trainer_schemas(&client).await,
-        Command::TrainerSchema { schema_type } => handle_trainer_schema(&client, schema_type).await,
+        Command::TrainerSchema { app, json } => handle_trainer_schema(&client, &app, json).await,
         Command::Tasks {
             stages,
             name,
@@ -10133,5 +10253,114 @@ mod tests {
             assert!(msg.contains("tag 'v1' was not created"), "{msg}");
             assert!(msg.contains("tag exists"), "{msg}");
         }
+    }
+}
+
+#[cfg(test)]
+mod app_launch_tests {
+    use super::{parse_params, render_issues, render_parameter};
+    use edgefirst_client::{App, Parameter, ParameterCondition, ParameterIssue};
+
+    fn fixture_app(name: &str) -> App {
+        let path = format!(
+            "{}/../edgefirst-client/tests/fixtures/apps/{name}.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let text = std::fs::read_to_string(path).expect("read fixture");
+        let value: serde_json::Value = serde_json::from_str(&text).expect("parse fixture");
+        serde_json::from_value(value.get("result").cloned().unwrap_or(value)).expect("app")
+    }
+
+    fn issue(path: &str, message: &str) -> ParameterIssue {
+        ParameterIssue {
+            path: path.into(),
+            message: message.into(),
+        }
+    }
+
+    #[test]
+    fn render_parameter_formats_conditions() {
+        let app = fixture_app("fusion");
+        let params = app.schema.parameters();
+        let mode = params
+            .iter()
+            .find(|p| {
+                p.path == "input.radar.module.mode"
+                    && matches!(
+                        &p.condition,
+                        Some(ParameterCondition::Option { value: Parameter::String(v), .. })
+                            if v == "DRVEGRD-171"
+                    )
+            })
+            .expect("mode parameter");
+        assert_eq!(
+            render_parameter(mode),
+            "input.radar.module.mode [select] (default: \"short\", options: [\"short\", \"medium\", \"long\"], when input.radar.module = \"DRVEGRD-171\")"
+        );
+    }
+
+    #[test]
+    fn render_parameter_formats_toggles_and_ranges() {
+        let app = fixture_app("modelpack");
+        let params = app.schema.parameters();
+        let epochs = params
+            .iter()
+            .find(|p| p.path == "trainer.train.epochs")
+            .expect("epochs parameter");
+        let line = render_parameter(epochs);
+        assert!(line.starts_with("trainer.train.epochs ["), "{line}");
+        assert!(line.contains("range: "), "{line}");
+    }
+
+    #[test]
+    fn render_issues_lists_one_per_line() {
+        let issues = vec![
+            issue("trainer.train.epochs", "900 is above the maximum 500"),
+            issue("model.model_sise", "unknown parameter"),
+        ];
+        assert_eq!(
+            render_issues(&issues),
+            "trainer.train.epochs: 900 is above the maximum 500\nmodel.model_sise: unknown parameter"
+        );
+    }
+
+    #[test]
+    fn render_issues_names_request_fields_as_flags() {
+        let issues = vec![
+            issue("project_id", "a"),
+            issue("trainer_type", "b"),
+            issue("experiment_id", "c"),
+            issue("dataset_id", "d"),
+            issue("annotation_set_id", "e"),
+            issue("tag_name", "f"),
+            issue("train_group", "g"),
+            issue("val_group", "h"),
+            issue("weights_session", "i"),
+            issue("weights_artifact", "j"),
+            issue("trainer.train.epochs", "k"),
+        ];
+        assert_eq!(
+            render_issues(&issues),
+            "PROJECT_ID: a\n--trainer-type: b\n--experiment-id: c\n--dataset-id: d\n--annotation-set-id: e\n--tag: f\n--train-group: g\n--val-group: h\n--weights-session: i\n--weights-artifact: j\ntrainer.train.epochs: k"
+        );
+    }
+
+    #[test]
+    fn duplicate_param_paths_are_rejected() {
+        let args = vec![
+            "trainer.train.epochs=10".to_owned(),
+            "trainer.train.epochs=20".to_owned(),
+        ];
+        let err = parse_params(&args).unwrap_err().to_string();
+        assert!(
+            err.contains("--param trainer.train.epochs given more than once"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn distinct_param_paths_are_collected() {
+        let args = vec!["a.b=1".to_owned(), "a.c=x".to_owned()];
+        assert_eq!(parse_params(&args).unwrap().len(), 2);
     }
 }

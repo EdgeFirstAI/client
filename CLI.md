@@ -1749,36 +1749,50 @@ edgefirst-client upload-artifact t-1a2b ./final.pth \
 
 ### trainer-schemas
 
-List the trainer types available on the server. The reported schema type is used with the **trainer-schema** and **start-training-session** commands.
+List the trainer apps available on the server, one per line as `name: title (version)`. The name is used with the **trainer-schema** and **start-training-session** commands.
 
 **edgefirst-client trainer-schemas**
 
+**Example:**
+
+```bash
+edgefirst-client trainer-schemas
+```
+
 ### trainer-schema
 
-Show the parameter schema for a trainer type. The schema describes the hyperparameters accepted by **start-training-session \--param**, including defaults, ranges, and nested parameter groups.
+Show the parameters of a trainer app, one per line: the dotted path, the kind of input, and in parentheses whether it is required, its default, its range, its options, and the condition under which it applies. The paths are accepted by **start-training-session \--param**.
 
-**edgefirst-client trainer-schema** *SCHEMA_TYPE*
+**edgefirst-client trainer-schema** [*OPTIONS*] *APP*
 
 **Arguments:**
 
-*SCHEMA_TYPE*
-:   Trainer schema type (see the **trainer-schemas** command).
+*APP*
+:   Trainer app name or short name (see the **trainer-schemas** command).
+
+**Options:**
+
+**\--json**
+:   Print the parameters as a JSON array instead of text lines.
 
 **Example:**
 
 ```bash
 edgefirst-client trainer-schema modelpack
+edgefirst-client trainer-schema fusion --json
 ```
 
 ### start-training-session
 
-Launch a new training session for an experiment. The session trains on a single dataset using group-based train/validation splits, and the split groups default to the dataset's standard **train** and **val** groups.
+Launch a new training session for an experiment. The session trains on a single dataset using group-based train/validation splits, and the split groups default to the dataset's standard **train** and **val** groups. The dataset tag defaults to the latest version tag, or the dataset's current state when it has none.
 
-By default Studio runs the session on its cloud runner: the session is submitted as an app job, the same route the web UI uses, and **\--trainer-type** names the registered app to run. Pass **\--local** for a user-managed session instead, where Studio records the session but schedules nothing and the caller runs the training loop itself.
+By default Studio runs the session on its cloud runner: the session is submitted as an app job, the same route the web UI uses, and **\--trainer-type** names the app to run. Pass **\--local** for a user-managed session instead, where Studio records the session but schedules nothing and the caller runs the training loop itself.
+
+Parameters are validated against the app's schema before anything is submitted. Each problem is printed on its own line as `path: message` and the command exits with status 2. Use **\--dry-run** to validate and print the request without submitting it.
 
 A launch is detached unless **\--monitor** is given: it prints the new session and task ids and exits, leaving the session running. Report on it later with **training-session** *SESSION_ID*, or follow it to completion with **training-session \--monitor** *SESSION_ID*.
 
-**edgefirst-client start-training-session** [*OPTIONS*] **\--name** *NAME* **\--experiment-id** *ID* **\--trainer-type** *TYPE* **\--dataset-id** *ID* **\--annotation-set-id** *ID* *PROJECT_ID*
+**edgefirst-client start-training-session** [*OPTIONS*] **\--name** *NAME* **\--experiment-id** *ID* **\--trainer-type** *APP* **\--dataset-id** *ID* **\--annotation-set-id** *ID* *PROJECT_ID*
 
 **Arguments:**
 
@@ -1793,8 +1807,8 @@ A launch is detached unless **\--monitor** is given: it prints the new session a
 **\--experiment-id** *ID*
 :   Experiment ID the session belongs to (required).
 
-**\--trainer-type** *TYPE*
-:   Trainer schema type (required, see **trainer-schemas**).
+**\--trainer-type** *APP*
+:   Trainer app name or short name (required, see **trainer-schemas**).
 
 **\--dataset-id** *ID*
 :   Dataset ID to train on (required).
@@ -1803,7 +1817,7 @@ A launch is detached unless **\--monitor** is given: it prints the new session a
 :   Annotation set ID providing the ground-truth labels (required).
 
 **\--tag** *TAG*
-:   Dataset tag to train against. A cloud session trains against the dataset's current state when no tag is given. A user-managed session defaults to the latest tag and fails if the dataset has none.
+:   Dataset tag to train against. Defaults to the latest version tag, or the dataset's current state when it has none.
 
 **\--train-group** *GROUP*
 :   Training split group name. Defaults to **train**.
@@ -1811,8 +1825,8 @@ A launch is detached unless **\--monitor** is given: it prints the new session a
 **\--val-group** *GROUP*
 :   Validation split group name. Defaults to **val**.
 
-**\--param** *KEY=VALUE*
-:   Trainer hyperparameters, repeatable. Values are parsed as JSON and fall back to strings. A cloud session sends them as the trainer's form, so *KEY* is a schema group name and *VALUE* a JSON object of that group's parameters, e.g. `trainer={"epochs":100}`. See **trainer-schema** for the groups and parameters a trainer accepts.
+**\--param** *PATH=VALUE*
+:   Trainer parameter, repeatable. *PATH* is the dotted path shown by **trainer-schema**, e.g. `trainer.train.epochs=100`, and the value is coerced by the parameter's type. A whole group may be passed as a JSON object of parameter paths, e.g. `trainer={"train":{"epochs":10}}`; this is not a copy of a submitted payload. A path given more than once is an error. For an app with a training toggle, export-only is `--param trainer.train=false` together with **\--weights-session** and **\--weights-artifact**.
 
 **\--session-name** *NAME*
 :   Optional display name for the training session.
@@ -1823,8 +1837,14 @@ A launch is detached unless **\--monitor** is given: it prints the new session a
 **\--weights-session** *ID*
 :   Optional source training session ID for transfer-learning weights.
 
+**\--weights-artifact** *FILE*
+:   Artifact file of the weights session to start from, e.g. `model.onnx`.
+
+**\--dry-run**
+:   Validate the launch and print the request that would be submitted, as JSON on stdout, without submitting it. The dataset tag and any warnings are printed to stderr. Exits with status 0 when the launch is valid and 2 when a parameter is invalid.
+
 **\--local**
-:   Create a user-managed session. Studio records the session but schedules nothing; the caller runs the training loop and uploads artifacts and metrics.
+:   Create a user-managed session. Studio records the session but schedules nothing; the caller runs the training loop and uploads artifacts and metrics. Parameters are passed through and **\--dry-run** prints the request that creates the session.
 
 **\--kubernetes**
 :   Schedule onto the organization's Kubernetes runner. No Studio server implements this, so the launch is refused.
@@ -1832,15 +1852,29 @@ A launch is detached unless **\--monitor** is given: it prints the new session a
 **\--monitor**
 :   Stay attached after launching and follow the session's progress until it finishes. Without it the launch is detached.
 
+**Exit codes:**
+
+0
+:   The launch was submitted, or the dry run is valid.
+
+2
+:   One or more parameters failed validation.
+
 **Example:**
 
 ```bash
+# Check a launch without submitting it
+edgefirst-client start-training-session p-10 --name run1 \
+    --experiment-id exp-20 --trainer-type ultralytics \
+    --dataset-id ds-30 --annotation-set-id as-40 \
+    --param trainer.train.epochs=100 --param model.model_size=small --dry-run
+
 # Launch a cloud training session and follow it to completion
 edgefirst-client start-training-session p-123 \
     --name nightly-run --experiment-id exp-45 \
     --trainer-type modelpack \
     --dataset-id ds-678 --annotation-set-id as-910 \
-    --param 'trainer={"epochs":100,"batch_size":8}' --monitor
+    --param trainer.train.epochs=100 --param trainer.train.batch_size=8 --monitor
 
 # Launch detached against a pinned tag, then follow it later
 edgefirst-client start-training-session p-123 \
