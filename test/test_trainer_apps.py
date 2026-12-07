@@ -219,6 +219,12 @@ class TestTrainerApps(unittest.TestCase):
             ("trainer.train.epochs", "900 is above the maximum 500"), err.issues
         )
 
+    def test_unknown_trainer_type_raises_value_error(self):
+        with self.assertRaises(ValueError) as ctx:
+            self.preview("nonesuch")
+        self.assertNotIsInstance(ctx.exception, ec.ParameterValidationError)
+        self.assertIn("no app named 'nonesuch'", str(ctx.exception))
+
     def test_deprecated_schema_calls_warn(self):
         with self.assertWarns(DeprecationWarning):
             self.client.trainer_schemas()

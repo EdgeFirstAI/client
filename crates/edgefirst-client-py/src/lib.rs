@@ -8721,7 +8721,11 @@ impl Client {
             is_kubernetes,
             weights_artifact,
         )?;
-        let inner = self.0.start_training_session(req).await?;
+        let inner = self
+            .0
+            .start_training_session(req)
+            .await
+            .map_err(invalid_as_value_error)?;
         Ok(NewTrainingSession { inner })
     }
 
@@ -8789,7 +8793,10 @@ impl Client {
             weights_artifact,
         )?;
         Ok(TrainingLaunchPlan(
-            self.0.preview_training_session(&req).await?,
+            self.0
+                .preview_training_session(&req)
+                .await
+                .map_err(invalid_as_value_error)?,
         ))
     }
 
