@@ -10,7 +10,7 @@ use std::fmt;
 mod catalogue;
 mod launch;
 pub use catalogue::{AppParameter, ParameterCondition};
-pub use launch::LaunchValues;
+pub use launch::{LaunchValues, nest_dotted_params};
 
 /// A Studio app record as returned by `app.get` and `app.list`.
 #[derive(Serialize, Deserialize, Debug, Clone)]

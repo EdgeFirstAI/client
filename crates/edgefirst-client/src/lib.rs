@@ -83,7 +83,10 @@ pub use crate::{
         TrainingSession, TrainingSessionID, UsageSummary, ValidationSession, ValidationSessionID,
         ValidatorSchema, VersionCurrentResponse, VersionTag,
     },
-    app_schema::{App, AppParameter, AppSchema, LaunchValues, ParameterCondition, ParameterIssue},
+    app_schema::{
+        App, AppParameter, AppSchema, LaunchValues, ParameterCondition, ParameterIssue,
+        nest_dotted_params,
+    },
     client::{Client, Progress},
     dataset::{
         Annotation, AnnotationAttributes, AnnotationSet, AnnotationType, Box2d, Box3d, Dataset,
