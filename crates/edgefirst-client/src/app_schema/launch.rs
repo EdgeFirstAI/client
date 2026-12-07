@@ -3,7 +3,7 @@
 
 //! Construction of the `job.run` data object for an app launch.
 
-use super::{AppSchema, ParameterIssue, params::Applier};
+use super::{AppSchema, ParameterIssue, params::Applier, validate::validate};
 use crate::{
     AnnotationSetID, DatasetID, ExperimentID, Parameter, ProjectID, SchemaField, SchemaFieldType,
     TrainingSessionID,
@@ -60,6 +60,7 @@ impl AppSchema {
         applier.run();
         let mut issues = applier.issues;
         apply_active(self.fields(), &mut data);
+        issues.extend(validate(self, &data, values));
         insert_root_ids(&mut data, values);
         if issues.is_empty() {
             Ok(data)

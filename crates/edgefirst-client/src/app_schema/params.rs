@@ -83,7 +83,7 @@ fn lookup<'m>(root: &'m Map<String, Value>, keys: &[String]) -> Option<&'m Map<S
         .try_fold(root, |node, key| node.get(key).and_then(Value::as_object))
 }
 
-fn type_name(kind: Option<SchemaFieldType>) -> String {
+pub(super) fn type_name(kind: Option<SchemaFieldType>) -> String {
     kind.and_then(|k| serde_json::to_value(k).ok())
         .and_then(|v| v.as_str().map(str::to_string))
         .unwrap_or_else(|| "untyped".to_string())
@@ -621,6 +621,7 @@ mod tests {
     #[test]
     fn widget_paths_point_at_the_argument() {
         let found = issues(MODELPACK, &[("trainer.weights", object(&[]))]);
+        assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].path, "trainer.weights");
         assert!(found[0].message.contains("weights_session"), "{}", found[0]);
 
@@ -628,10 +629,12 @@ mod tests {
             MODELPACK,
             &[("source_dataset.dataset.dataset_id", Parameter::Integer(1))],
         );
+        assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].path, "source_dataset.dataset");
         assert!(found[0].message.contains("dataset_id"), "{}", found[0]);
 
         let found = issues(MODELPACK, &[("session.session_name", s("x"))]);
+        assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].path, "session.session_name");
         assert!(
             found[0].message.contains("session_name argument"),

@@ -12,6 +12,7 @@ mod launch;
 mod params;
 #[cfg(test)]
 mod test_util;
+mod validate;
 pub use catalogue::{AppParameter, ParameterCondition};
 pub use launch::LaunchValues;
 pub use params::nest_dotted_params;
