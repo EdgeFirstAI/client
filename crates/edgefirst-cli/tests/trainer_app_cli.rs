@@ -224,8 +224,7 @@ async fn dry_run_reports_issues_and_exits_2() {
 #[tokio::test]
 async fn duplicate_param_fails_before_any_request() {
     let server = MockServer::start().await;
-    mock_world(&server, fixture("modelpack")).await;
-    mock_no_job_run(&server).await;
+    mock_auth(&server).await;
     let home = TempDir::new().unwrap();
 
     let mut cmd = cli(&server, &home);
@@ -244,6 +243,15 @@ async fn duplicate_param_fails_before_any_request() {
         stderr.contains("--param trainer.train.epochs given more than once"),
         "{stderr}"
     );
+    let requests = server.received_requests().await.expect("recorded requests");
+    for request in &requests {
+        let body: serde_json::Value = serde_json::from_slice(&request.body).expect("rpc body");
+        let rpc = body["method"].as_str().unwrap_or_default();
+        assert!(
+            rpc == "auth.login" || rpc == "auth.refresh",
+            "launch request sent before the check: {rpc}"
+        );
+    }
 }
 
 #[tokio::test]
