@@ -85,7 +85,7 @@ pub use crate::{
     },
     app_schema::{
         App, AppParameter, AppSchema, LaunchValues, ParameterCondition, ParameterIssue,
-        nest_dotted_params,
+        TrainingLaunchPlan, nest_dotted_params,
     },
     client::{Client, Progress},
     dataset::{

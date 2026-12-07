@@ -8275,6 +8275,7 @@ impl Client {
     /// List the trainer types available on the server. Pass a returned
     /// ``schema_type`` to :py:meth:`trainer_schema` for the full
     /// parameter schema, or to :py:meth:`start_training_session`.
+    #[allow(deprecated)]
     #[tokio_wrap::sync]
     pub fn trainer_schemas(&self) -> Result<Vec<TrainerSchemaInfo>, Error> {
         Ok(self
@@ -8289,6 +8290,7 @@ impl Client {
     /// Fetch the parameter schema for a specific trainer type. The
     /// returned fields describe the hyperparameters accepted by
     /// :py:meth:`start_training_session`.
+    #[allow(deprecated)]
     #[tokio_wrap::sync]
     pub fn trainer_schema(&self, schema_type: &str) -> Result<Vec<SchemaField>, Error> {
         Ok(self

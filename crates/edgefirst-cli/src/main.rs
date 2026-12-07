@@ -4544,6 +4544,7 @@ async fn handle_delete_training_sessions(
     Ok(())
 }
 
+#[allow(deprecated)]
 async fn handle_trainer_schemas(client: &Client) -> Result<(), Error> {
     for schema in client.trainer_schemas().await? {
         // Older servers may omit schema_type/label; fall back to the
@@ -4611,6 +4612,7 @@ fn print_schema_fields(fields: &[SchemaField], indent: usize) {
     }
 }
 
+#[allow(deprecated)]
 async fn handle_trainer_schema(client: &Client, schema_type: String) -> Result<(), Error> {
     let fields = client.trainer_schema(&schema_type).await?;
     print_schema_fields(&fields, 0);

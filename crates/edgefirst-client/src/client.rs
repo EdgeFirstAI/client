@@ -2,7 +2,7 @@
 // Copyright © 2025 Au-Zone Technologies. All Rights Reserved.
 
 use crate::{
-    Annotation, App, Error, Sample, Task,
+    Annotation, App, Error, LaunchValues, ParameterIssue, Sample, Task, TrainingLaunchPlan,
     api::{
         AnnotationSetID, Artifact, ChangelogCountResult, ChangelogResponse, DatasetID,
         DatasetSummary, Experiment, ExperimentID, LoginResult, NewTrainingSession,
@@ -756,6 +756,132 @@ impl From<JobLaunchResponse> for NewTrainingSession {
             session_id: response.docker_task.train_session_id,
         }
     }
+}
+
+/// Outcome of the dataset checks for a Studio-managed training launch.
+struct LaunchDataset {
+    project_id: Option<ProjectID>,
+    tag: Option<String>,
+    issues: Vec<ParameterIssue>,
+}
+
+fn launch_issue(path: &str, message: String) -> ParameterIssue {
+    ParameterIssue {
+        path: path.to_owned(),
+        message,
+    }
+}
+
+/// Maps a not-found RPC error (code 101) to `Ok(None)`.
+fn found<T>(result: Result<T, Error>) -> Result<Option<T>, Error> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(Error::RpcError(101, _)) => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+/// Problems that keep `app` from running a Studio-managed training session.
+fn app_launch_issues(app: &App) -> Vec<ParameterIssue> {
+    let mut issues = Vec::new();
+    if app.app_type != "trainer" {
+        issues.push(launch_issue(
+            "trainer_type",
+            format!(
+                "app '{}' is a {} app, not a trainer",
+                app.name, app.app_type
+            ),
+        ));
+    }
+    let has_batch_job = app
+        .schema
+        .info()
+        .is_some_and(|info| info.extra.contains_key("job-q") && info.extra.contains_key("job-def"));
+    if !has_batch_job {
+        issues.push(launch_issue(
+            "trainer_type",
+            format!("app '{}' has no batch job configuration", app.name),
+        ));
+    }
+    issues
+}
+
+/// Name of the tag with the greatest serial, then creation time.
+fn latest_version_tag(tags: Vec<VersionTag>) -> Option<String> {
+    tags.into_iter()
+        .max_by_key(|tag| (tag.serial(), tag.created_at()))
+        .map(|tag| tag.name().to_owned())
+}
+
+/// The `cloud.server.start` parameters of a user-managed training launch.
+fn user_managed_training_body(
+    req: &StartTrainingRequest,
+    tag_name: &str,
+) -> Result<serde_json::Map<String, serde_json::Value>, Error> {
+    let nested = crate::nest_dotted_params(&req.params).map_err(Error::ParameterValidation)?;
+
+    let mut body = serde_json::Map::new();
+    body.insert("type".into(), serde_json::Value::String("trainer".into()));
+    body.insert("name".into(), serde_json::Value::String(req.name.clone()));
+    body.insert("project_id".into(), serde_json::to_value(req.project_id)?);
+    body.insert("is_local".into(), serde_json::Value::Bool(req.is_local));
+    body.insert(
+        "is_kubernetes".into(),
+        serde_json::Value::Bool(req.is_kubernetes),
+    );
+
+    let mut inner = serde_json::Map::new();
+    inner.insert(
+        "trainer_id".into(),
+        serde_json::to_value(req.experiment_id)?,
+    );
+    inner.insert(
+        "trainer_type".into(),
+        serde_json::Value::String(req.trainer_type.clone()),
+    );
+    inner.insert(
+        "split_mode".into(),
+        serde_json::Value::String("group".into()),
+    );
+    inner.insert("dataset_id".into(), serde_json::to_value(req.dataset_id)?);
+    inner.insert(
+        "annotation_set_id".into(),
+        serde_json::to_value(req.annotation_set_id)?,
+    );
+    inner.insert(
+        "tag_name".into(),
+        serde_json::Value::String(tag_name.to_owned()),
+    );
+    inner.insert(
+        "train_group_name".into(),
+        serde_json::Value::String(req.train_group.clone().unwrap_or_else(|| "train".into())),
+    );
+    inner.insert(
+        "val_group_name".into(),
+        serde_json::Value::String(req.val_group.clone().unwrap_or_else(|| "val".into())),
+    );
+    inner.insert("params".into(), serde_json::Value::Object(nested));
+    inner.insert(
+        "session_name".into(),
+        serde_json::Value::String(req.session_name.clone().unwrap_or_else(|| req.name.clone())),
+    );
+    if let Some(description) = &req.session_description {
+        inner.insert(
+            "session_description".into(),
+            serde_json::Value::String(description.clone()),
+        );
+    }
+    if let Some(id) = req.weights_session {
+        inner.insert("weights_session".into(), serde_json::to_value(id)?);
+    }
+    if let Some(artifact) = &req.weights_artifact {
+        inner.insert(
+            "weights_artifact".into(),
+            serde_json::Value::String(artifact.clone()),
+        );
+    }
+    body.insert("params".into(), serde_json::Value::Object(inner));
+    Ok(body)
 }
 
 #[derive(Debug, Serialize)]
@@ -5953,6 +6079,7 @@ impl Client {
     /// for the full parameter schema, or to
     /// [`StartTrainingRequest::trainer_type`](crate::StartTrainingRequest)
     /// when launching a training session.
+    #[deprecated(since = "2.23.0", note = "use Client::apps and Client::app")]
     #[cfg_attr(feature = "profiling", tracing::instrument(skip(self)))]
     pub async fn trainer_schemas(&self) -> Result<Vec<TrainerSchemaInfo>, Error> {
         #[derive(Deserialize)]
@@ -6048,6 +6175,7 @@ impl Client {
     ///
     /// Surfaces any RPC error from `trainer.server.schema`, such as an
     /// unknown `schema_type`.
+    #[deprecated(since = "2.23.0", note = "use Client::apps and Client::app")]
     #[cfg_attr(feature = "profiling", tracing::instrument(skip(self)))]
     pub async fn trainer_schema(&self, schema_type: &str) -> Result<Vec<SchemaField>, Error> {
         let params = HashMap::from([("type", schema_type)]);
@@ -6091,17 +6219,10 @@ impl Client {
     /// nothing is scheduled, and the caller runs the training loop and
     /// reports progress, metrics and artifacts itself.
     ///
-    /// Defaults resolved before the launch call:
-    ///
-    /// * `train_group` / `val_group: None` → `"train"` / `"val"`, in both
-    ///   modes.
-    /// * `tag_name: None` → the dataset's latest version tag (from
-    ///   [`Client::version_tag_list`]), or HEAD when it has none;
-    ///   `Some("")` is HEAD.
-    ///
-    /// The keys of `params` are dotted parameter paths (for example
-    /// `"trainer.epochs"`); a group key with a [`crate::Parameter::Object`]
-    /// value is also accepted.
+    /// The request is resolved and checked by
+    /// [`Client::preview_training_session`], which documents the defaults
+    /// and checks applied, and its [`TrainingLaunchPlan::request`] is then
+    /// submitted with [`TrainingLaunchPlan::method`].
     ///
     /// Returns a [`NewTrainingSession`] carrying the training session id and
     /// the backing task id, which [`Client::task_info`] polls for status and
@@ -6109,31 +6230,315 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::InvalidParameters`] if
-    /// [`StartTrainingRequest::is_kubernetes`] is set or `params` holds
-    /// invalid parameter paths. Surfaces any RPC error
-    /// from the launch; a `PermissionDenied` indicates the caller can't
-    /// write to the target project.
+    /// * [`Error::ParameterValidation`] listing every problem found in the
+    ///   request; nothing is created when it is returned.
+    /// * [`Error::InvalidParameters`] if
+    ///   [`StartTrainingRequest::is_kubernetes`] is set, or `trainer_type`
+    ///   matches no app or several apps; nothing is created.
+    /// * Any RPC error from the lookups or the launch; a `PermissionDenied`
+    ///   from the launch indicates the caller can't write to the target
+    ///   project.
     #[cfg_attr(feature = "profiling", tracing::instrument(skip(self, req)))]
     pub async fn start_training_session(
         &self,
         req: StartTrainingRequest,
     ) -> Result<NewTrainingSession, Error> {
+        let plan = self.preview_training_session(&req).await?;
+        if req.is_local {
+            self.rpc(plan.method, Some(plan.request)).await
+        } else {
+            let response: JobLaunchResponse = self.rpc(plan.method, Some(plan.request)).await?;
+            Ok(response.into())
+        }
+    }
+
+    /// Validate a training launch and return the request
+    /// [`Client::start_training_session`] would submit, without submitting
+    /// it.
+    ///
+    /// Defaults resolved in both modes:
+    ///
+    /// * `train_group` / `val_group: None` → `"train"` / `"val"`.
+    /// * `tag_name: None` → the dataset's latest version tag (from
+    ///   [`Client::version_tag_list`]), or HEAD when it has none;
+    ///   `Some("")` is HEAD.
+    ///
+    /// For a Studio-managed launch, `trainer_type` is resolved with
+    /// [`Client::app`] and `params` (keyed by dotted parameter path, see
+    /// [`StartTrainingRequest::params`]) are checked against the app's
+    /// schema and filled in with its defaults. Studio is then checked
+    /// that:
+    ///
+    /// * the app is a trainer with a batch job configuration;
+    /// * the experiment exists and belongs to `project_id`;
+    /// * the dataset exists and owns the annotation set and both groups;
+    /// * a named `tag_name` is one of the dataset's version tags;
+    /// * `weights_session` exists and holds `weights_artifact`.
+    ///
+    /// A user-managed launch (`is_local`) nests the dotted `params` without
+    /// schema checks and runs none of the checks above.
+    ///
+    /// The returned [`TrainingLaunchPlan`] carries the resolved app (`None`
+    /// for a user-managed launch), the RPC method and its exact parameters,
+    /// the dataset tag used (`None` for HEAD) and any warnings, such as an
+    /// app not marked as user launchable.
+    ///
+    /// # Errors
+    ///
+    /// * [`Error::InvalidParameters`] if
+    ///   [`StartTrainingRequest::is_kubernetes`] is set, or `trainer_type`
+    ///   matches no app or several apps.
+    /// * [`Error::ParameterValidation`] listing every problem found, each at
+    ///   the request field or parameter path it concerns.
+    /// * Any other RPC error from the lookups.
+    #[cfg_attr(feature = "profiling", tracing::instrument(skip(self, req)))]
+    pub async fn preview_training_session(
+        &self,
+        req: &StartTrainingRequest,
+    ) -> Result<TrainingLaunchPlan, Error> {
         if req.is_kubernetes {
             return Err(Error::InvalidParameters(
                 "kubernetes-managed training sessions are not supported by the server".to_owned(),
             ));
         }
         if req.is_local {
-            self.start_user_managed_training_session(req).await
-        } else {
-            self.start_studio_training_session(req).await
+            let dataset_tag = self
+                .resolve_dataset_tag(req.dataset_id, req.tag_name.as_deref())
+                .await?;
+            let request = user_managed_training_body(req, dataset_tag.as_deref().unwrap_or(""))?;
+            return Ok(TrainingLaunchPlan {
+                app: None,
+                method: "cloud.server.start".to_owned(),
+                request: serde_json::Value::Object(request),
+                dataset_tag,
+                warnings: Vec::new(),
+            });
         }
+
+        let app = self.app(&req.trainer_type).await?;
+        let train_group = req
+            .train_group
+            .clone()
+            .unwrap_or_else(|| "train".to_owned());
+        let val_group = req.val_group.clone().unwrap_or_else(|| "val".to_owned());
+        let (experiment_issues, dataset, weights_issues) = tokio::try_join!(
+            self.check_launch_experiment(req),
+            self.check_launch_dataset(req, &train_group, &val_group),
+            self.check_launch_weights(req),
+        )?;
+
+        let values = LaunchValues {
+            job_name: req.name.clone(),
+            session_name: req.session_name.clone(),
+            session_description: req.session_description.clone(),
+            project_id: req.project_id,
+            experiment_id: req.experiment_id,
+            dataset_id: req.dataset_id,
+            dataset_project_id: dataset.project_id.unwrap_or(req.project_id),
+            annotation_set_id: req.annotation_set_id,
+            tag_name: dataset.tag.clone(),
+            train_group,
+            val_group,
+            weights_session: req.weights_session,
+            weights_artifact: req.weights_artifact.clone(),
+            params: req.params.clone(),
+        };
+        let (data, mut issues) = match app.schema.build_launch_data(&values) {
+            Ok(data) => (data, Vec::new()),
+            Err(issues) => (serde_json::Map::new(), issues),
+        };
+        issues.extend(app_launch_issues(&app));
+        issues.extend(experiment_issues);
+        issues.extend(dataset.issues);
+        issues.extend(weights_issues);
+        if !issues.is_empty() {
+            return Err(Error::ParameterValidation(issues));
+        }
+
+        let request = serde_json::json!({
+            "name": app.name,
+            "job_name": req.name,
+            "env": {},
+            "metadata": { "experiment_id": req.experiment_id.value() },
+            "data": data,
+        });
+        let mut warnings = Vec::new();
+        if !app.user_launchable {
+            warnings.push(format!(
+                "app '{}' is not marked as user launchable",
+                app.name
+            ));
+        }
+        Ok(TrainingLaunchPlan {
+            app: Some(app),
+            method: "job.run".to_owned(),
+            request,
+            dataset_tag: values.tag_name.filter(|tag| !tag.is_empty()),
+            warnings,
+        })
+    }
+
+    /// Check that the launch's experiment exists in its project.
+    async fn check_launch_experiment(
+        &self,
+        req: &StartTrainingRequest,
+    ) -> Result<Vec<ParameterIssue>, Error> {
+        Ok(match found(self.experiment(req.experiment_id).await)? {
+            None => vec![launch_issue(
+                "experiment_id",
+                format!("experiment {} not found", req.experiment_id),
+            )],
+            Some(experiment) if experiment.project_id() != req.project_id => vec![launch_issue(
+                "project_id",
+                format!(
+                    "experiment {} belongs to project {}, not {}",
+                    req.experiment_id,
+                    experiment.project_id(),
+                    req.project_id
+                ),
+            )],
+            Some(_) => Vec::new(),
+        })
+    }
+
+    /// Check the launch's dataset, annotation set, groups and tag, and
+    /// resolve the tag.
+    async fn check_launch_dataset(
+        &self,
+        req: &StartTrainingRequest,
+        train_group: &str,
+        val_group: &str,
+    ) -> Result<LaunchDataset, Error> {
+        let dataset_id = req.dataset_id;
+        let requested_tag = req.tag_name.as_deref();
+        let Some(dataset) = found(self.dataset(dataset_id).await)? else {
+            return Ok(LaunchDataset {
+                project_id: None,
+                tag: requested_tag.map(str::to_owned),
+                issues: vec![launch_issue(
+                    "dataset_id",
+                    format!("dataset {dataset_id} not found"),
+                )],
+            });
+        };
+
+        let (sets, groups, tags) = tokio::try_join!(
+            self.annotation_sets(dataset_id, None),
+            self.groups(dataset_id),
+            async {
+                match requested_tag {
+                    Some("") => Ok(None),
+                    _ => self.version_tag_list(dataset_id).await.map(Some),
+                }
+            },
+        )?;
+
+        let mut issues = Vec::new();
+        if !sets.iter().any(|set| set.id() == req.annotation_set_id) {
+            issues.push(launch_issue(
+                "annotation_set_id",
+                format!(
+                    "annotation set {} does not belong to dataset {dataset_id}",
+                    req.annotation_set_id
+                ),
+            ));
+        }
+        for (field, group) in [("train_group", train_group), ("val_group", val_group)] {
+            if !groups.iter().any(|g| g.name == group) {
+                let available = if groups.is_empty() {
+                    "the dataset has no groups".to_owned()
+                } else {
+                    format!(
+                        "groups: {}",
+                        groups
+                            .iter()
+                            .map(|g| g.name.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                };
+                issues.push(launch_issue(
+                    field,
+                    format!("group '{group}' not found in dataset {dataset_id}; {available}"),
+                ));
+            }
+        }
+        let tags = tags.unwrap_or_default();
+        let tag = match requested_tag {
+            Some("") => None,
+            Some(tag) => {
+                if !tags.iter().any(|t| t.name() == tag) {
+                    let available = if tags.is_empty() {
+                        "the dataset has no version tags".to_owned()
+                    } else {
+                        format!(
+                            "tags: {}",
+                            tags.iter()
+                                .map(VersionTag::name)
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    };
+                    issues.push(launch_issue(
+                        "tag_name",
+                        format!("tag '{tag}' not found in dataset {dataset_id}; {available}"),
+                    ));
+                }
+                Some(tag.to_owned())
+            }
+            None => latest_version_tag(tags),
+        };
+
+        Ok(LaunchDataset {
+            project_id: Some(dataset.project_id()),
+            tag,
+            issues,
+        })
+    }
+
+    /// Check that the launch's weights session exists and holds its
+    /// weights artifact.
+    async fn check_launch_weights(
+        &self,
+        req: &StartTrainingRequest,
+    ) -> Result<Vec<ParameterIssue>, Error> {
+        let Some(session) = req.weights_session else {
+            return Ok(Vec::new());
+        };
+        if found(self.training_session(session).await)?.is_none() {
+            return Ok(vec![launch_issue(
+                "weights_session",
+                format!("training session {session} not found"),
+            )]);
+        }
+        let Some(artifact) = req.weights_artifact.as_deref() else {
+            return Ok(Vec::new());
+        };
+        let artifacts = self.artifacts(session).await?;
+        if artifacts.iter().any(|a| a.name() == artifact) {
+            return Ok(Vec::new());
+        }
+        let available = if artifacts.is_empty() {
+            "the session has no artifacts".to_owned()
+        } else {
+            format!(
+                "artifacts: {}",
+                artifacts
+                    .iter()
+                    .map(Artifact::name)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        };
+        Ok(vec![launch_issue(
+            "weights_artifact",
+            format!("artifact '{artifact}' not found in session {session}; {available}"),
+        )])
     }
 
     /// Resolve the dataset tag for a launch: `Some("")` is HEAD, a named tag
-    /// is used as given, and `None` is the latest version tag (greatest
-    /// serial, then creation time) or HEAD when the dataset has none.
+    /// is used as given, and `None` is the latest version tag or HEAD when
+    /// the dataset has none.
     async fn resolve_dataset_tag(
         &self,
         dataset_id: DatasetID,
@@ -6142,171 +6547,8 @@ impl Client {
         match requested {
             Some("") => Ok(None),
             Some(tag) => Ok(Some(tag.to_owned())),
-            None => Ok(self
-                .version_tag_list(dataset_id)
-                .await?
-                .into_iter()
-                .max_by_key(|tag| (tag.serial(), tag.created_at()))
-                .map(|tag| tag.name().to_owned())),
+            None => Ok(latest_version_tag(self.version_tag_list(dataset_id).await?)),
         }
-    }
-
-    /// Submit a trainer app job, creating a Studio-managed session.
-    async fn start_studio_training_session(
-        &self,
-        req: StartTrainingRequest,
-    ) -> Result<NewTrainingSession, Error> {
-        let session_name = req.session_name.unwrap_or_else(|| req.name.clone());
-
-        let mut data = HashMap::from([
-            (
-                "project_id".to_owned(),
-                crate::api::Parameter::Integer(req.project_id.value() as i64),
-            ),
-            (
-                "experiment_id".to_owned(),
-                crate::api::Parameter::Integer(req.experiment_id.value() as i64),
-            ),
-            (
-                "dataset_id".to_owned(),
-                crate::api::Parameter::Integer(req.dataset_id.value() as i64),
-            ),
-            (
-                "annotation_set_id".to_owned(),
-                crate::api::Parameter::Integer(req.annotation_set_id.value() as i64),
-            ),
-            (
-                "train_group_name".to_owned(),
-                crate::api::Parameter::String(
-                    req.train_group.unwrap_or_else(|| "train".to_owned()),
-                ),
-            ),
-            (
-                "val_group_name".to_owned(),
-                crate::api::Parameter::String(req.val_group.unwrap_or_else(|| "val".to_owned())),
-            ),
-            (
-                "session_name".to_owned(),
-                crate::api::Parameter::String(session_name),
-            ),
-            (
-                "split_mode".to_owned(),
-                crate::api::Parameter::String("group".to_owned()),
-            ),
-            (
-                "params".to_owned(),
-                crate::api::Parameter::Object(req.params),
-            ),
-        ]);
-        if let Some(tag) = req.tag_name {
-            data.insert("dataset_tag".to_owned(), crate::api::Parameter::String(tag));
-        }
-        if let Some(description) = req.session_description {
-            data.insert(
-                "session_description".to_owned(),
-                crate::api::Parameter::String(description),
-            );
-        }
-        if let Some(id) = req.weights_session {
-            data.insert(
-                "weights_session".to_owned(),
-                crate::api::Parameter::Integer(id.value() as i64),
-            );
-        }
-
-        let request = JobRunRequest {
-            name: req.trainer_type,
-            job_name: req.name,
-            env: HashMap::new(),
-            data,
-        };
-        let response: JobLaunchResponse = self.rpc("job.run".to_owned(), Some(&request)).await?;
-        Ok(response.into())
-    }
-
-    /// Record a user-managed session, leaving the training run to the caller.
-    async fn start_user_managed_training_session(
-        &self,
-        req: StartTrainingRequest,
-    ) -> Result<NewTrainingSession, Error> {
-        let tag_name = self
-            .resolve_dataset_tag(req.dataset_id, req.tag_name.as_deref())
-            .await?
-            .unwrap_or_default();
-        let nested = crate::nest_dotted_params(&req.params).map_err(|issues| {
-            Error::InvalidParameters(
-                issues
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join("; "),
-            )
-        })?;
-
-        let mut body = serde_json::Map::new();
-        body.insert("type".into(), serde_json::Value::String("trainer".into()));
-        body.insert("name".into(), serde_json::Value::String(req.name.clone()));
-        body.insert("project_id".into(), serde_json::to_value(req.project_id)?);
-        body.insert("is_local".into(), serde_json::Value::Bool(req.is_local));
-        body.insert(
-            "is_kubernetes".into(),
-            serde_json::Value::Bool(req.is_kubernetes),
-        );
-
-        // The trainer callback reads its dataset selection from `params` and
-        // the raw hyperparameters from `params.params`.
-        let mut inner = serde_json::Map::new();
-        inner.insert(
-            "trainer_id".into(),
-            serde_json::to_value(req.experiment_id)?,
-        );
-        inner.insert(
-            "trainer_type".into(),
-            serde_json::Value::String(req.trainer_type),
-        );
-        inner.insert(
-            "split_mode".into(),
-            serde_json::Value::String("group".into()),
-        );
-        inner.insert("dataset_id".into(), serde_json::to_value(req.dataset_id)?);
-        inner.insert(
-            "annotation_set_id".into(),
-            serde_json::to_value(req.annotation_set_id)?,
-        );
-        inner.insert("tag_name".into(), serde_json::Value::String(tag_name));
-        inner.insert(
-            "train_group_name".into(),
-            serde_json::Value::String(req.train_group.unwrap_or_else(|| "train".into())),
-        );
-        inner.insert(
-            "val_group_name".into(),
-            serde_json::Value::String(req.val_group.unwrap_or_else(|| "val".into())),
-        );
-        inner.insert("params".into(), serde_json::Value::Object(nested));
-        // The server requires `session_name`; default to the task name,
-        // matching how the Studio UI derives it.
-        inner.insert(
-            "session_name".into(),
-            serde_json::Value::String(req.session_name.unwrap_or(req.name)),
-        );
-        if let Some(description) = req.session_description {
-            inner.insert(
-                "session_description".into(),
-                serde_json::Value::String(description),
-            );
-        }
-        if let Some(id) = req.weights_session {
-            inner.insert("weights_session".into(), serde_json::to_value(id)?);
-        }
-        if let Some(artifact) = req.weights_artifact {
-            inner.insert(
-                "weights_artifact".into(),
-                serde_json::Value::String(artifact),
-            );
-        }
-        body.insert("params".into(), serde_json::Value::Object(inner));
-
-        self.rpc("cloud.server.start".to_owned(), Some(body)).await
     }
 
     /// List the artifacts for the specified trainer session.  The artifacts

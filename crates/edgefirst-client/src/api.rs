@@ -1781,10 +1781,9 @@ impl Display for NewValidationSession {
 /// are `None`, the dataset's default split groups (`"train"` / `"val"`)
 /// are used.
 ///
-/// The hyperparameters in `params` are trainer-specific; query the
-/// trainer's parameter schema with `Client::trainer_schema` (using a
-/// `schema_type` from `Client::trainer_schemas`) to discover the
-/// accepted groups, parameter names, defaults, and ranges.
+/// The hyperparameters in `params` are app-specific; fetch the app with
+/// `Client::app` and list its parameters with `AppSchema::parameters`
+/// to discover the accepted paths, defaults, and ranges.
 ///
 /// By default the session runs on Studio's cloud runner. Set
 /// `is_local: true` for a **user-managed** session: the session row is
@@ -1792,7 +1791,8 @@ impl Display for NewValidationSession {
 /// scheduled — the caller runs the training loop themselves.
 #[derive(Debug, Clone)]
 pub struct StartTrainingRequest {
-    /// Project owning the experiment and dataset.
+    /// Project owning the experiment. A Studio-managed launch checks it
+    /// against the experiment's project.
     pub project_id: ProjectID,
     /// Name for the session's background task.
     pub name: String,
@@ -1807,7 +1807,8 @@ pub struct StartTrainingRequest {
     pub annotation_set_id: AnnotationSetID,
     /// Dataset version tag to train against. `None` selects the dataset's
     /// latest version tag, or HEAD when it has none, in both modes.
-    /// `Some("")` selects HEAD.
+    /// `Some("")` selects HEAD. A Studio-managed launch checks that a named
+    /// tag is one of the dataset's version tags.
     pub tag_name: Option<String>,
     /// Training split group name; `None` uses the default `"train"`.
     pub train_group: Option<String>,

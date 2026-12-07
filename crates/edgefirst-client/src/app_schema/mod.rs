@@ -97,6 +97,22 @@ impl AppSchema {
     }
 }
 
+/// A validated training launch, as returned by
+/// [`Client::preview_training_session`](crate::Client::preview_training_session).
+#[derive(Serialize, Debug, Clone)]
+pub struct TrainingLaunchPlan {
+    /// The app that runs the session; `None` for a user-managed launch.
+    pub app: Option<App>,
+    /// RPC method that submits the launch: `job.run` or `cloud.server.start`.
+    pub method: String,
+    /// Exact RPC parameters submitted by `method`.
+    pub request: serde_json::Value,
+    /// Dataset version tag the session trains on; `None` is HEAD.
+    pub dataset_tag: Option<String>,
+    /// Problems that do not prevent the launch.
+    pub warnings: Vec<String>,
+}
+
 /// A problem found in a parameter value, located by `path`.
 #[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct ParameterIssue {

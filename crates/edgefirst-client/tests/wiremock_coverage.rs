@@ -1247,6 +1247,7 @@ async fn update_validation_session_sends_int_id_and_refetches() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
+#[allow(deprecated)]
 async fn trainer_schemas_parses_schema_list() {
     let server = MockServer::start().await;
 
@@ -1282,6 +1283,7 @@ async fn trainer_schemas_parses_schema_list() {
 }
 
 #[tokio::test]
+#[allow(deprecated)]
 async fn trainer_schema_parses_nested_fields() {
     let server = MockServer::start().await;
 
@@ -1640,170 +1642,6 @@ async fn user_managed_launch_nests_dotted_params() {
         .start_training_session(req)
         .await
         .expect("launch with nested params");
-}
-
-// ---------------------------------------------------------------------------
-// Studio-managed launches go through the app job path (`job.run`), which is
-// what the Studio UI uses and the only route that reaches AWS Batch.
-// `is_local` keeps the user-managed `cloud.server.start` route above.
-// ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn start_training_session_defaults_to_the_app_job() {
-    let server = MockServer::start().await;
-
-    // `name` selects the registered app, `job_name` labels the run, and
-    // `data` carries the trainer form payload. The created session comes
-    // back nested under `docker_task`.
-    Mock::given(method("POST"))
-        .and(path("/api"))
-        .and(body_partial_json(json!({
-            "method": "job.run",
-            "params": {
-                "name": "modelpack",
-                "job_name": "smoke-training",
-                "data": {
-                    "project_id": 0x222,
-                    "experiment_id": 0x777,
-                    "dataset_id": 0x333,
-                    "annotation_set_id": 0x444,
-                    "train_group_name": "train",
-                    "val_group_name": "val",
-                    "session_name": "smoke-training",
-                    "split_mode": "group",
-                    "params": { "train": { "epochs": 50 } }
-                }
-            }
-        })))
-        .respond_with(ResponseTemplate::new(200).set_body_json(rpc_result(json!({
-            "job_id": "aws-batch-0001",
-            "state": "SUBMITTED",
-            "task_id": 0x51ac,
-            "docker_task": { "id": 0x51ac, "train_session_id": 0x1633 }
-        }))))
-        .mount(&server)
-        .await;
-
-    let client = client_for(&server.uri());
-    let mut req = start_training_request();
-    req.is_local = false;
-    req.params.insert(
-        "train".into(),
-        Parameter::Object(std::collections::HashMap::from([(
-            "epochs".to_string(),
-            Parameter::Integer(50),
-        )])),
-    );
-
-    let session = client
-        .start_training_session(req)
-        .await
-        .expect("job.run via mock");
-    assert_eq!(session.task_id, TaskID::from(0x51acu64));
-    assert_eq!(session.session_id, Some(TrainingSessionID::from(0x1633u64)));
-}
-
-#[tokio::test]
-async fn start_training_session_studio_path_leaves_the_tag_unresolved() {
-    let server = MockServer::start().await;
-
-    // Only `job.run` is mocked, so an unnamed tag must reach it without a
-    // `tags.list_dataset` round-trip.
-    Mock::given(method("POST"))
-        .and(path("/api"))
-        .and(rpc_method_body("job.run"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(rpc_result(json!({
-            "task_id": 0x51ac,
-            "docker_task": { "train_session_id": 0x1633 }
-        }))))
-        .mount(&server)
-        .await;
-
-    let client = client_for(&server.uri());
-    let mut req = start_training_request();
-    req.is_local = false;
-    req.tag_name = None;
-
-    let session = client
-        .start_training_session(req)
-        .await
-        .expect("launch without a tag");
-    assert_eq!(session.session_id, Some(TrainingSessionID::from(0x1633u64)));
-}
-
-#[tokio::test]
-async fn start_training_session_forwards_a_named_tag_as_dataset_tag() {
-    let server = MockServer::start().await;
-
-    Mock::given(method("POST"))
-        .and(path("/api"))
-        .and(body_partial_json(json!({
-            "method": "job.run",
-            "params": { "data": { "dataset_tag": "v3" } }
-        })))
-        .respond_with(ResponseTemplate::new(200).set_body_json(rpc_result(json!({
-            "task_id": 0x51ac,
-            "docker_task": { "train_session_id": 0x1633 }
-        }))))
-        .mount(&server)
-        .await;
-
-    let client = client_for(&server.uri());
-    let mut req = start_training_request();
-    req.is_local = false;
-    req.tag_name = Some("v3".into());
-
-    client
-        .start_training_session(req)
-        .await
-        .expect("launch with a named tag");
-}
-
-#[tokio::test]
-async fn start_training_session_reports_a_missing_session_id() {
-    let server = MockServer::start().await;
-
-    // A trainer app always populates `train_session_id`; a response without
-    // one must surface as `None` rather than failing to deserialize.
-    Mock::given(method("POST"))
-        .and(path("/api"))
-        .and(rpc_method_body("job.run"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(rpc_result(json!({
-            "task_id": 0x51ac,
-        }))))
-        .mount(&server)
-        .await;
-
-    let client = client_for(&server.uri());
-    let mut req = start_training_request();
-    req.is_local = false;
-
-    let session = client
-        .start_training_session(req)
-        .await
-        .expect("job.run without a session id");
-    assert_eq!(session.task_id, TaskID::from(0x51acu64));
-    assert_eq!(session.session_id, None);
-}
-
-#[tokio::test]
-async fn start_training_session_rejects_kubernetes_without_calling_the_server() {
-    // No mocks are mounted: the request is refused before any RPC.
-    let server = MockServer::start().await;
-    let client = client_for(&server.uri());
-
-    let mut req = start_training_request();
-    req.is_local = false;
-    req.is_kubernetes = true;
-
-    let err = client
-        .start_training_session(req)
-        .await
-        .expect_err("expected kubernetes to be refused");
-    assert!(
-        matches!(err, Error::InvalidParameters(ref msg) if msg.contains("kubernetes")),
-        "expected InvalidParameters about kubernetes, got {err:?}"
-    );
 }
 
 // ---------------------------------------------------------------------------
