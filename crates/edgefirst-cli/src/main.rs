@@ -7941,6 +7941,12 @@ fn report(error: &Error) -> std::process::ExitCode {
 }
 
 fn main() -> std::process::ExitCode {
+    #[cfg(unix)]
+    // Restore the default SIGPIPE action.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
+
     let args = Args::parse();
 
     let runtime = match tokio::runtime::Runtime::new() {

@@ -1067,6 +1067,7 @@ dependencies = [
  "image",
  "indicatif",
  "inquire",
+ "libc",
  "log",
  "polars",
  "predicates",

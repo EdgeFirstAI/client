@@ -352,3 +352,34 @@ async fn unknown_app_prints_the_error_message() {
         1
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn closed_stdout_ends_the_process_quietly() {
+    use std::process::Stdio;
+
+    let server = MockServer::start().await;
+    mock_world(&server, fixture("modelpack")).await;
+    let home = TempDir::new().unwrap();
+
+    let mut child = std::process::Command::new(assert_cmd::cargo::cargo_bin("edgefirst-client"))
+        .args(["trainer-schema", "modelpack"])
+        .env("HOME", home.path())
+        .env("XDG_CONFIG_HOME", home.path())
+        .env("STUDIO_TOKEN_PATH", home.path().join("token"))
+        .env_remove("STUDIO_TOKEN")
+        .env("STUDIO_SERVER", server.uri())
+        .env("STUDIO_USERNAME", "tester")
+        .env("STUDIO_PASSWORD", "pw")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn");
+
+    drop(child.stdout.take());
+    let output = child.wait_with_output().expect("wait");
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("Broken pipe"), "{stderr}");
+    assert!(!stderr.contains("panicked"), "{stderr}");
+}
