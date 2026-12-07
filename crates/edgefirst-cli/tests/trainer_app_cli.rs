@@ -237,10 +237,10 @@ async fn duplicate_param_fails_before_any_request() {
     ]);
     let output = cmd.output().expect("run");
 
-    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("--param trainer.train.epochs given more than once"),
+        stderr.contains("trainer.train.epochs: is given more than once"),
         "{stderr}"
     );
     let requests = server.received_requests().await.expect("recorded requests");

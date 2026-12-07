@@ -4454,33 +4454,42 @@ async fn handle_upload_artifact(
 /// Parse a repeatable `--param PATH=VALUE` argument.  Values are parsed as
 /// JSON so numbers and booleans keep their types; anything that isn't
 /// valid JSON is treated as a plain string.
-fn parse_param(arg: &str) -> Result<(String, Parameter), Error> {
-    let (key, value) = arg.split_once('=').ok_or_else(|| {
-        Error::InvalidParameters(format!("expected PATH=VALUE for --param, got '{arg}'"))
-    })?;
+fn parse_param(arg: &str) -> Result<(String, Parameter), ParameterIssue> {
+    let malformed = || ParameterIssue {
+        path: "--param".to_owned(),
+        message: format!("expected PATH=VALUE, got '{arg}'"),
+    };
+    let (key, value) = arg.split_once('=').ok_or_else(malformed)?;
     if key.is_empty() {
-        return Err(Error::InvalidParameters(format!(
-            "expected PATH=VALUE for --param, got '{arg}'"
-        )));
+        return Err(malformed());
     }
     let param = serde_json::from_str::<Parameter>(value)
         .unwrap_or_else(|_| Parameter::String(value.to_owned()));
     Ok((key.to_owned(), param))
 }
 
-/// Parse every `--param` argument, rejecting a path given more than once.
+/// Parse every `--param` argument, returning [`Error::ParameterValidation`]
+/// for malformed arguments and paths given more than once.
 fn parse_params(args: &[String]) -> Result<std::collections::HashMap<String, Parameter>, Error> {
     let mut params = std::collections::HashMap::new();
+    let mut issues = Vec::new();
     for arg in args {
-        let (key, value) = parse_param(arg)?;
-        if params.contains_key(&key) {
-            return Err(Error::InvalidParameters(format!(
-                "--param {key} given more than once"
-            )));
+        match parse_param(arg) {
+            Ok((key, _)) if params.contains_key(&key) => issues.push(ParameterIssue {
+                path: key,
+                message: "is given more than once".to_owned(),
+            }),
+            Ok((key, value)) => {
+                params.insert(key, value);
+            }
+            Err(issue) => issues.push(issue),
         }
-        params.insert(key, value);
     }
-    Ok(params)
+    if issues.is_empty() {
+        Ok(params)
+    } else {
+        Err(Error::ParameterValidation(issues))
+    }
 }
 
 /// Name a request field as the CLI argument that sets it.
@@ -4582,7 +4591,7 @@ async fn handle_start_training_session(
     client: &Client,
     args: StartTrainingSessionArgs,
 ) -> Result<(), Error> {
-    let params = parse_params(&args.params)?;
+    let params = exit_on_issues(parse_params(&args.params))?;
 
     let request = StartTrainingRequest {
         project_id: args.project_id.try_into()?,
@@ -10258,7 +10267,7 @@ mod tests {
 #[cfg(test)]
 mod app_launch_tests {
     use super::{parse_params, render_issues, render_parameter};
-    use edgefirst_client::{App, Parameter, ParameterCondition, ParameterIssue};
+    use edgefirst_client::{App, Error, Parameter, ParameterCondition, ParameterIssue};
 
     fn fixture_app(name: &str) -> App {
         let path = format!(
@@ -10350,11 +10359,28 @@ mod app_launch_tests {
             "trainer.train.epochs=10".to_owned(),
             "trainer.train.epochs=20".to_owned(),
         ];
-        let err = parse_params(&args).unwrap_err().to_string();
-        assert!(
-            err.contains("--param trainer.train.epochs given more than once"),
-            "{err}"
-        );
+        match parse_params(&args) {
+            Err(Error::ParameterValidation(issues)) => assert_eq!(
+                issues,
+                [issue("trainer.train.epochs", "is given more than once")]
+            ),
+            other => panic!("unexpected result: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn malformed_params_are_reported_together() {
+        let args = vec!["epochs".to_owned(), "=1".to_owned()];
+        match parse_params(&args) {
+            Err(Error::ParameterValidation(issues)) => assert_eq!(
+                issues,
+                [
+                    issue("--param", "expected PATH=VALUE, got 'epochs'"),
+                    issue("--param", "expected PATH=VALUE, got '=1'"),
+                ]
+            ),
+            other => panic!("unexpected result: {other:?}"),
+        }
     }
 
     #[test]

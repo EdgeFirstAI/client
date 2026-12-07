@@ -1788,7 +1788,7 @@ Launch a new training session for an experiment. The session trains on a single 
 
 By default Studio runs the session on its cloud runner: the session is submitted as an app job, the same route the web UI uses, and **\--trainer-type** names the app to run. Pass **\--local** for a user-managed session instead, where Studio records the session but schedules nothing and the caller runs the training loop itself.
 
-Before anything is submitted, a Studio-managed launch checks the parameters against the app's schema, filling unset parameters with its defaults, and checks with Studio that the experiment belongs to the project, the dataset holds the annotation set and both groups, a named tag exists, and the weights session holds the weights artifact. A user-managed launch (**\--local**) only nests the dotted **\--param** paths into objects. Each problem is printed on its own line as `path: message` and the command exits with status 2. Use **\--dry-run** to validate and print the request without submitting it.
+Before anything is submitted, a Studio-managed launch checks the parameters against the app's schema, filling unset parameters with its defaults, and checks with Studio that the experiment belongs to the project, the dataset holds the annotation set and both groups, a named tag exists, and the weights session holds the weights artifact. A user-managed launch (**\--local**) only nests the dotted **\--param** paths into objects. A malformed or repeated **\--param** is rejected in both modes. Each problem is printed on its own line as `path: message` and the command exits with status 2. Use **\--dry-run** to validate and print the request without submitting it.
 
 A launch is detached unless **\--monitor** is given: it prints the new session and task ids and exits, leaving the session running. Report on it later with **training-session** *SESSION_ID*, or follow it to completion with **training-session \--monitor** *SESSION_ID*.
 
@@ -1858,7 +1858,7 @@ A launch is detached unless **\--monitor** is given: it prints the new session a
 :   The launch was submitted, or the dry run is valid.
 
 2
-:   The launch failed validation: an invalid parameter or a failed Studio check. Nothing was submitted.
+:   The launch failed validation: a malformed or repeated **\--param**, an invalid parameter, or a failed Studio check. Nothing was submitted.
 
 **Example:**
 
