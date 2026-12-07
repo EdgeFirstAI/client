@@ -9,13 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- `Client::start_training_session` (Python `Client.start_training_session`, CLI `start-training-session`) launches a session Studio actually runs. It submits the session as an app job, the route the web UI uses and the only one that reaches the cloud runner, with `trainer_type` naming the registered app. Previously every launch took the user-managed route regardless of the requested mode, which records the session and its task but schedules nothing, so a launch reported success and then never started: the task stayed queued with no stages and nothing on the server was responsible for running it. `is_local` (CLI `--local`) still selects that user-managed mode for callers that run the training loop themselves and report progress and artifacts back, and its request is unchanged. A Studio-managed launch sends the trainer's form payload, so a parameter group is passed as a nested object keyed by the group name.
-- A Studio-managed launch leaves `tag_name` unset when none is given, training against the dataset's current state, because the app route accepts an untagged dataset. A user-managed launch still resolves the dataset's latest tag and still fails when the dataset has none.
+- `Client::start_training_session` (Python `Client.start_training_session`, CLI `start-training-session`) launches a session Studio actually runs. It submits the session as an app job, the route the web UI uses and the only one that reaches the cloud runner, with `trainer_type` naming the registered app or its short name. Previously every launch took the user-managed route regardless of the requested mode, which records the session and its task but schedules nothing, so a launch reported success and then never started. `is_local` (CLI `--local`) still selects that user-managed mode for callers that run the training loop themselves and report progress and artifacts back.
+- A Studio-managed launch submits the same form payload as the web UI, with parameter groups and widget values where the UI puts them and the common ids at the root, and with the app's schema defaults filled in, so a session launched from the client matches one launched in Studio and can be cloned there. `params` takes dotted parameter paths such as `trainer.train.epochs` (CLI `--param trainer.train.epochs=100`); a group name with an object value is still accepted.
+- Every Studio-managed launch is validated against the app's schema and against Studio (experiment, dataset, annotation set, groups, tag and weights) before anything is created, and all problems are reported together as `Error::ParameterValidation` (Python `ParameterValidationError`, CLI exit code 2). An invalid launch fails before any session or task exists.
+- With no tag given, both launch modes train against the dataset's latest version tag, or its current state when it has none. A user-managed launch (`--local`) no longer reads the legacy tag list and no longer fails on a dataset without tags.
+- `StartTrainingRequest` has a new `weights_artifact` field; struct literals must set it.
 
 ### Added
 
+- `Client::apps` and `Client::app` (Python `Client.apps` and `Client.app`, CLI `trainer-schemas`) list and look up the apps registered in Studio by name or short name, and `AppSchema::parameters` (CLI `trainer-schema [--json]`) lists an app's parameters as dotted paths with their types, defaults and constraints.
+- `Client::preview_training_session` (Python `Client.preview_training_session`, CLI `start-training-session --dry-run`) runs the checks of a launch and returns the request that would be submitted, with the dataset tag used and any warnings, without creating anything.
+- `StartTrainingRequest::weights_artifact` (Python `weights_artifact`, CLI `--weights-artifact`) selects the artifact of `weights_session` to start from.
 - `training-session --monitor` follows a running session's progress with a progress bar until it finishes, exiting non-zero if it fails. This is the same display `start-training-session --monitor` shows, so a detached launch can be attached to later.
 - `training-session` reports the status of the session's task and the progress, status and latest message of each of its stages.
+
+### Deprecated
+
+- `Client::trainer_schemas` and `Client::trainer_schema` (Python `Client.trainer_schemas` and `Client.trainer_schema`) read a list Studio no longer maintains. Use `Client::apps` and `Client::app`.
 
 ### Fixed
 
