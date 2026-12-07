@@ -1,0 +1,630 @@
+{
+  "id": 136,
+  "name": "edgefirst-studio-ultralytics",
+  "version": "1.18.0",
+  "hash": "",
+  "type": "trainer",
+  "title": "Ultralytics",
+  "author": "Au-Zone Technologies",
+  "docs": "https://doc.edgefirst.ai/latest/models/training/vision/",
+  "description": "Train Ultralytics YOLO (v5, v8, v11, v26) detection and segmentation models for edge deployment. Creates a training session, fine-tunes or exports COCO-pretrained weights on the selected dataset, and publishes ONNX and INT8 calibration artifacts back to Studio for conversion.",
+  "date": "2026-10-02T19:33:12.972508Z",
+  "runs": 118,
+  "price": 0,
+  "schema": [
+    {
+      "gpu": 1,
+      "name": "edgefirst-studio-ultralytics",
+      "type": "info",
+      "job-q": "example-training-queue",
+      "label": "Ultralytics",
+      "vcpus": 8,
+      "memory": 30000,
+      "job-def": "arn:aws:batch:us-west-2:000000000000:job-definition/edgefirst-studio-ultralytics:1",
+      "job-name": "edgefirst-studio-ultralytics",
+      "job-type": "EC2",
+      "entrypoint": [
+        "/entrypoint.sh"
+      ]
+    },
+    {
+      "name": "session",
+      "type": "group",
+      "label": "Training Session",
+      "children": [
+        {
+          "name": "session_name",
+          "type": "text",
+          "label": "Name",
+          "description": "Optional display name for the training session.\n"
+        },
+        {
+          "name": "session_description",
+          "type": "text",
+          "label": "Description",
+          "description": "Optional description for the training session.\n",
+          "is_multi_line": true
+        }
+      ]
+    },
+    {
+      "name": "source_dataset",
+      "type": "group",
+      "label": "Source Dataset",
+      "children": [
+        {
+          "name": "dataset",
+          "type": "dataset",
+          "label": "Dataset",
+          "enable_tags_selection": true,
+          "enable_group_selection": true,
+          "enable_annotation_set_selection": true
+        }
+      ]
+    },
+    {
+      "name": "destination_experiment",
+      "type": "group",
+      "label": "Destination Experiment",
+      "children": [
+        {
+          "name": "experiment_id",
+          "type": "experiment",
+          "label": "Experiment",
+          "description": "The experiment this training session is created in. Artifacts and\ncharts are published here when the session finishes.\n"
+        }
+      ]
+    },
+    {
+      "name": "input",
+      "type": "group",
+      "label": "Input",
+      "children": [
+        {
+          "name": "size",
+          "type": "select",
+          "label": "Input Resolution",
+          "default": "640x640",
+          "options": [
+            {
+              "name": "640x640",
+              "label": "640x640 (1:1)"
+            },
+            {
+              "name": "1280x1280",
+              "label": "1280x1280 (1:1)"
+            },
+            {
+              "name": "640x480",
+              "label": "640x480 VGA (4:3)"
+            },
+            {
+              "name": "960x544",
+              "label": "960x544 qHD (16:9)"
+            },
+            {
+              "name": "1920x1088",
+              "label": "1920x1088 FHD (16:9)"
+            },
+            {
+              "name": "3840x2176",
+              "label": "3840x2176 4K (16:9)"
+            }
+          ],
+          "description": "Network input resolution (width x height). Custom Resolution, when\nset, replaces it. qHD (960x544) and FHD (1920x1088) are 16:9 rounded\nto the 32-pixel backbone stride, and 4K (3840x2176) rounds 2160 up to\nit. Frames of another aspect ratio are letterboxed. Detection\naccuracy is typically best near the resolution used to pretrain the\nbackbone (640). The large entries suit whole-frame deployment of\ntile-trained weights.\n",
+          "is_dropdown": true
+        },
+        {
+          "name": "custom_size",
+          "type": "text",
+          "label": "Custom Resolution",
+          "description": "Optional network input resolution as WIDTHxHEIGHT, for example\n1344x768, used instead of Input Resolution. Both sides must be\nmultiples of 32. Widths that are not a multiple of 64 work but log a\nwarning: RGB rows are then not 64-byte aligned, which Mali GPU\npreprocessing requires. Leave empty to use Input Resolution.\n"
+        }
+      ]
+    },
+    {
+      "name": "model",
+      "type": "group",
+      "label": "Task Selection",
+      "children": [
+        {
+          "name": "model_task",
+          "type": "select",
+          "label": "Model Task",
+          "default": "detection",
+          "options": [
+            {
+              "name": "detection",
+              "label": "Detection"
+            },
+            {
+              "name": "segmentation",
+              "label": "Segmentation"
+            }
+          ],
+          "is_dropdown": true
+        },
+        {
+          "name": "model_version",
+          "type": "select",
+          "label": "Model Version",
+          "default": "v8",
+          "options": [
+            {
+              "name": "v5",
+              "label": "v5"
+            },
+            {
+              "name": "v8",
+              "label": "v8"
+            },
+            {
+              "name": "v11",
+              "label": "v11"
+            },
+            {
+              "name": "v26",
+              "label": "v26"
+            }
+          ],
+          "is_dropdown": true
+        },
+        {
+          "name": "model_size",
+          "type": "select",
+          "label": "Model Size",
+          "default": "nano",
+          "options": [
+            {
+              "name": "nano",
+              "label": "Nano"
+            },
+            {
+              "name": "small",
+              "label": "Small"
+            },
+            {
+              "name": "medium",
+              "label": "Medium"
+            },
+            {
+              "name": "large",
+              "label": "Large"
+            },
+            {
+              "name": "xlarge",
+              "label": "XLarge"
+            }
+          ],
+          "is_dropdown": true
+        }
+      ],
+      "description": "Define the Computer Vision Task the model is intended to solve.\n"
+    },
+    {
+      "name": "trainer",
+      "type": "group",
+      "label": "Training",
+      "children": [
+        {
+          "name": "weights",
+          "type": "weights",
+          "label": "Weights",
+          "model_type": "ultralytics",
+          "description": "Weights the session starts from. Pretrained (COCO) uses Ultralytics'\nCOCO weights for the selected model. A training session uses the\nweights published by that session instead, together with its model\ndefinition: task, version, size, camera adaptor and end-to-end head\ncome from the weights, and the Task Selection, Camera Adaptor and\nEnd-to-End values on this form are ignored. With Enable Training\noff, the session exports those weights without retraining, at the\nInput Resolution and Deployment chosen here.\n",
+          "default_label": "Pretrained (COCO)",
+          "artifacts_filter": [
+            ".pt"
+          ]
+        },
+        {
+          "name": "train",
+          "type": "bool",
+          "label": "Enable Training",
+          "default": false,
+          "children": [
+            {
+              "max": 500,
+              "min": 1,
+              "name": "epochs",
+              "step": 1,
+              "type": "slider",
+              "label": "Epochs",
+              "default": 50,
+              "description": "Define the number of epochs to train the model"
+            },
+            {
+              "max": 64,
+              "min": 1,
+              "name": "batch",
+              "step": 1,
+              "type": "slider",
+              "label": "Batch Size",
+              "default": 16,
+              "description": "Define the number of samples to process in a single training step"
+            },
+            {
+              "name": "optimizer",
+              "type": "select",
+              "label": "Optimizer",
+              "default": "auto",
+              "options": [
+                {
+                  "name": "auto",
+                  "label": "Auto"
+                },
+                {
+                  "name": "SGD",
+                  "label": "SGD"
+                },
+                {
+                  "name": "MuSGD",
+                  "label": "MuSGD"
+                },
+                {
+                  "name": "AdamW",
+                  "label": "AdamW"
+                },
+                {
+                  "name": "Adam",
+                  "label": "Adam"
+                }
+              ],
+              "description": "Auto lets Ultralytics choose from the run length: MuSGD with\nlearning rate 0.01 and momentum 0.9 when the run exceeds 10,000\ntraining steps (ceil(images \u00f7 max(batch, 64)) \u00d7 epochs), otherwise\nAdamW with a learning rate fitted to the class count and momentum\n0.9. Auto ignores Learning Rate and Momentum below. Choose an\noptimizer explicitly to compare runs of different lengths, batch\nsizes or tiling settings on the same optimizer.\n",
+              "is_dropdown": true
+            },
+            {
+              "name": "lr0",
+              "type": "select",
+              "label": "Learning Rate",
+              "default": 0.01,
+              "options": [
+                {
+                  "name": 0.0005,
+                  "label": "0.0005"
+                },
+                {
+                  "name": 0.001,
+                  "label": "0.001"
+                },
+                {
+                  "name": 0.002,
+                  "label": "0.002"
+                },
+                {
+                  "name": 0.005,
+                  "label": "0.005"
+                },
+                {
+                  "name": 0.01,
+                  "label": "0.01"
+                },
+                {
+                  "name": 0.02,
+                  "label": "0.02"
+                }
+              ],
+              "description": "Initial learning rate for an explicitly chosen optimizer. 0.01 suits\nSGD and MuSGD; 0.001 to 0.002 suits AdamW and Adam.\n",
+              "is_dropdown": true
+            },
+            {
+              "max": 1,
+              "min": 0.01,
+              "name": "lrf",
+              "step": 0.01,
+              "type": "slider",
+              "label": "Final Learning Rate Factor",
+              "default": 0.01,
+              "description": "Learning rate at the last epoch, as a fraction of the initial learning rate."
+            },
+            {
+              "name": "cos_lr",
+              "type": "bool",
+              "label": "Cosine Schedule",
+              "default": false,
+              "description": "Decay the learning rate along a cosine curve instead of linearly."
+            },
+            {
+              "max": 0.99,
+              "min": 0.6,
+              "name": "momentum",
+              "step": 0.001,
+              "type": "slider",
+              "label": "Momentum",
+              "default": 0.937,
+              "description": "SGD momentum, or Adam beta1, for an explicitly chosen optimizer."
+            },
+            {
+              "name": "weight_decay",
+              "type": "select",
+              "label": "Weight Decay",
+              "default": 0.0005,
+              "options": [
+                {
+                  "name": 0,
+                  "label": "0"
+                },
+                {
+                  "name": 0.0001,
+                  "label": "0.0001"
+                },
+                {
+                  "name": 0.0005,
+                  "label": "0.0005"
+                },
+                {
+                  "name": 0.001,
+                  "label": "0.001"
+                },
+                {
+                  "name": 0.005,
+                  "label": "0.005"
+                },
+                {
+                  "name": 0.01,
+                  "label": "0.01"
+                },
+                {
+                  "name": 0.05,
+                  "label": "0.05"
+                }
+              ],
+              "description": "L2 weight decay applied to convolution and linear weights.",
+              "is_dropdown": true
+            },
+            {
+              "max": 10,
+              "min": 0,
+              "name": "warmup_epochs",
+              "step": 0.5,
+              "type": "slider",
+              "label": "Warmup Epochs",
+              "default": 3,
+              "description": "Epochs over which the learning rate and momentum ramp up from their warmup values."
+            },
+            {
+              "name": "cameraadaptor",
+              "type": "select",
+              "label": "Camera Adaptor",
+              "default": "rgb",
+              "options": [
+                {
+                  "name": "rgb",
+                  "label": "RGB"
+                },
+                {
+                  "name": "bgr",
+                  "label": "BGR"
+                },
+                {
+                  "name": "rgba",
+                  "label": "RGBA"
+                },
+                {
+                  "name": "bgra",
+                  "label": "BGRA"
+                },
+                {
+                  "name": "grey",
+                  "label": "Greyscale"
+                },
+                {
+                  "name": "yuyv",
+                  "label": "YUYV (YUV 4:2:2)"
+                }
+              ],
+              "description": "Target camera format for the model input. The model is trained\nto accept this format directly, avoiding runtime color\nconversions at deployment. RGB matches the pretrained baseline;\nnon-RGB formats train the first convolution layer to adapt to\nthe new input layout.\n",
+              "is_dropdown": true
+            },
+            {
+              "name": "tiling",
+              "type": "bool",
+              "label": "Input Tiling",
+              "default": false,
+              "children": [
+                {
+                  "max": 64,
+                  "min": 1,
+                  "name": "frames_per_batch",
+                  "step": 1,
+                  "type": "slider",
+                  "label": "Frames per Batch",
+                  "default": 4,
+                  "description": "Frames each training batch is drawn from; each contributes\nabout batch \u00f7 this many tiles per epoch, so an epoch has\nbatch \u00f7 this many times the training steps of an untiled\nepoch. Set it to the Batch Size (one tile per frame per\nepoch) to give a tiled epoch the same number of steps as an\nuntiled one, so Epochs, warmup and the learning-rate schedule\ncompare directly with untiled sessions. Values above the\nBatch Size use the Batch Size.\n"
+                },
+                {
+                  "max": 1,
+                  "min": 0,
+                  "name": "mix_positive",
+                  "step": 0.05,
+                  "type": "slider",
+                  "label": "Object Windows",
+                  "default": 0.75,
+                  "description": "Target share of an epoch's tiles that contain a labelled object."
+                },
+                {
+                  "max": 1,
+                  "min": 0,
+                  "name": "mix_background",
+                  "step": 0.05,
+                  "type": "slider",
+                  "label": "Background Windows",
+                  "default": 0.15,
+                  "description": "Target share of an epoch's tiles that contain no labelled object."
+                },
+                {
+                  "max": 1,
+                  "min": 0,
+                  "name": "mix_full_frame",
+                  "step": 0.05,
+                  "type": "slider",
+                  "label": "Full-Frame Windows",
+                  "default": 0.1,
+                  "description": "Target share of an epoch's tiles that are a whole labelled frame, downscaled."
+                }
+              ],
+              "description": "Train on native-resolution tiles of high-resolution frames (SAHI)\nfor small objects. Input Resolution (or Custom Resolution) becomes\nthe tile size (its larger side). Supports detection with the RGB or BGR camera\nadaptor. Validation scores every validation frame on the\ndeployment tile grid. The model exports tiled at the tile size; to deploy the same weights whole-frame or\nat another tile size, start an export-only session with this\nsession as the Weights source.\n"
+            }
+          ],
+          "description": "By default this session exports the model using Ultralytics' COCO\npretrained weights (80 classes) at the selected resolution, without\ntraining. Enable training to fine-tune on your dataset when:\n\n  - your dataset classes differ from COCO classes\n  - you need a non-RGB camera format (BGR, RGBA, greyscale, YUYV)\n  - you want to improve accuracy beyond the COCO baseline\n\nTraining runs as a GPU job and can take from minutes to days\ndepending on dataset size, epochs and model size.\n"
+        }
+      ]
+    },
+    {
+      "name": "augment",
+      "type": "group",
+      "label": "Augmentation",
+      "children": [
+        {
+          "max": 1,
+          "min": 0,
+          "name": "fliplr",
+          "step": 0.05,
+          "type": "slider",
+          "label": "Horizontal Flip",
+          "default": 0.5,
+          "description": "Probability of mirroring an image left to right. Set it to 0 when a\nmirrored object would belong to a different class or look wrong, such\nas text, signs, arrows or left and right hands.\n"
+        },
+        {
+          "max": 1,
+          "min": 0,
+          "name": "flipud",
+          "step": 0.05,
+          "type": "slider",
+          "label": "Vertical Flip",
+          "default": 0,
+          "description": "Probability of mirroring an image top to bottom. Leave it at 0 for\nside-on cameras, where up stays up. Overhead and aerial views, where\norientation has no meaning, suit 0.5.\n"
+        },
+        {
+          "max": 180,
+          "min": 0,
+          "name": "degrees",
+          "step": 5,
+          "type": "slider",
+          "label": "Rotation",
+          "default": 0,
+          "description": "Largest random rotation, in degrees either way. Boxes grow to enclose\nthe rotated object, so keep it small for side-on cameras. Overhead\nand aerial views suit up to 180.\n"
+        },
+        {
+          "max": 0.1,
+          "min": 0,
+          "name": "hsv_h",
+          "step": 0.005,
+          "type": "slider",
+          "label": "Hue",
+          "default": 0.015,
+          "description": "Largest random hue shift, as a fraction of the colour wheel. Set it to\n0 when colour tells classes apart. Has no effect with the Greyscale\ncamera adaptor.\n"
+        },
+        {
+          "max": 1,
+          "min": 0,
+          "name": "hsv_s",
+          "step": 0.05,
+          "type": "slider",
+          "label": "Saturation",
+          "default": 0.7,
+          "description": "Largest random change in colour saturation, as a fraction. Has no\neffect with the Greyscale camera adaptor.\n"
+        },
+        {
+          "max": 1,
+          "min": 0,
+          "name": "hsv_v",
+          "step": 0.05,
+          "type": "slider",
+          "label": "Brightness",
+          "default": 0.4,
+          "description": "Largest random change in brightness, as a fraction. Lower it for\nfixed indoor lighting and raise it for outdoor scenes. Has no effect\nwith the Greyscale camera adaptor.\n"
+        },
+        {
+          "max": 1,
+          "min": 0,
+          "name": "mosaic",
+          "step": 0.05,
+          "type": "slider",
+          "label": "Mosaic",
+          "default": 1,
+          "description": "Probability of combining four training images into one. Mosaic shows\nobjects at more scales and positions, but it can hurt small datasets\nand datasets whose objects fill most of the frame.\n"
+        },
+        {
+          "max": 100,
+          "min": 0,
+          "name": "close_mosaic",
+          "step": 1,
+          "type": "slider",
+          "label": "Final Epochs Without Mosaic",
+          "default": 10,
+          "description": "Number of final epochs trained with mosaic off, so the model finishes\non whole images. 0 keeps mosaic on to the end. Ignored with Input\nTiling, whose final phase sets it.\n"
+        }
+      ],
+      "description": "Random changes applied to training images. Used only when Enable\nTraining is on. The defaults are Ultralytics' own.\n"
+    },
+    {
+      "name": "export",
+      "type": "group",
+      "label": "Export Parameters",
+      "children": [
+        {
+          "max": 2000,
+          "min": 100,
+          "name": "calibration_count",
+          "step": 100,
+          "type": "slider",
+          "label": "Calibration Samples",
+          "default": 500,
+          "description": "Number of training images (tiles, for a tiled model) used to build\nthe INT8 quantization calibration snapshot. 500 is a good default; very low counts can\nreduce quantized accuracy, higher counts increase export time with\ndiminishing returns. Snapshots are reused across compatible sessions.\n"
+        },
+        {
+          "name": "opset",
+          "type": "select",
+          "label": "ONNX Opset Version",
+          "default": 13,
+          "options": [
+            {
+              "name": 11,
+              "label": "11"
+            },
+            {
+              "name": 12,
+              "label": "12"
+            },
+            {
+              "name": 13,
+              "label": "13 (Default)"
+            }
+          ],
+          "description": "ONNX opset version for model export.\n",
+          "is_dropdown": true
+        },
+        {
+          "name": "end2end",
+          "type": "bool",
+          "label": "End-to-End (NMS-free)",
+          "default": false,
+          "description": "YOLO26 only. Builds and trains the one-to-one head so the exported\nmodel outputs final detections without NMS. Leave off for the best\nINT8 accuracy: training the one-to-one head reduces the weight of the\none-to-many head used with NMS. Other model versions fail at launch\nwhen this is enabled.\n"
+        },
+        {
+          "name": "deployment",
+          "type": "select",
+          "label": "Deployment",
+          "default": "whole_frame",
+          "options": [
+            {
+              "name": "tiled",
+              "label": "Tiled"
+            },
+            {
+              "name": "whole_frame",
+              "label": "Whole frame"
+            }
+          ],
+          "description": "Applies to export-only sessions whose Weights source was trained\nwith Input Tiling. Whole frame (the default) exports the model at\nInput Resolution or Custom Resolution, for example 1344x768 for\n1360x765 frames, and the runtime letterboxes each frame into it once.\nTiled exports it with that resolution as the tile for the tiling\nruntime, for example 1920x1088 tiles across 4K frames; a frame\nsmaller than the tile is letterboxed into it. Ignored for other\nsessions: a session that trains with Input Tiling always exports\ntiled at its tile size.\n",
+          "is_dropdown": true
+        }
+      ],
+      "description": "Configure ONNX model export and INT8 calibration data generation.\n"
+    }
+  ],
+  "permission": "",
+  "is_hidden": false,
+  "user_launchable": true
+}

@@ -1,0 +1,73 @@
+{
+  "name": "fusion",
+  "job_name": "golden",
+  "env": {},
+  "metadata": {
+    "experiment_id": 32
+  },
+  "data": {
+    "session": {
+      "session_name": "golden"
+    },
+    "dataset_selection": {
+      "dataset": {
+        "dataset_id": 48,
+        "project_id": 17,
+        "tag_name": "v2",
+        "annotation_set_id": 64,
+        "train_group_name": "train",
+        "val_group_name": "val"
+      }
+    },
+    "destination_experiment": {
+      "experiment_id": 32
+    },
+    "input": {
+      "camera": {
+        "size": "320x180",
+        "filters": 32
+      },
+      "radar": {
+        "module": {
+          "DRVEGRD-169": {
+            "mode": "ultra-short"
+          }
+        },
+        "sequence": "B",
+        "filters": 64
+      }
+    },
+    "output": {
+      "grid_range": 9,
+      "grid_width": 18,
+      "grid_scale": 1,
+      "output_filters": 64
+    },
+    "model": {
+      "backbone_filters": 16,
+      "backbone_blocks": 5
+    },
+    "train": {
+      "epochs": 50,
+      "batch_size": 32,
+      "max_lr": 0.001,
+      "weight_decay": 0.004
+    },
+    "augment": {
+      "prob": 50,
+      "blur": 50,
+      "solarize": 50,
+      "brightness": 50,
+      "contrast": 50,
+      "hue": 50,
+      "saturation": 50
+    },
+    "project_id": 16,
+    "experiment_id": 32,
+    "dataset_id": 48,
+    "annotation_set_id": 64,
+    "train_group_name": "train",
+    "val_group_name": "val",
+    "dataset_tag": "v2"
+  }
+}

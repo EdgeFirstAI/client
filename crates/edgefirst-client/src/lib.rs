@@ -55,6 +55,7 @@
 
 pub mod ade20k;
 mod api;
+mod app_schema;
 mod client;
 pub mod coco;
 mod dataset;
@@ -82,6 +83,7 @@ pub use crate::{
         TrainingSession, TrainingSessionID, UsageSummary, ValidationSession, ValidationSessionID,
         ValidatorSchema, VersionCurrentResponse, VersionTag,
     },
+    app_schema::{App, AppSchema, ParameterIssue},
     client::{Client, Progress},
     dataset::{
         Annotation, AnnotationAttributes, AnnotationSet, AnnotationType, Box2d, Box3d, Dataset,

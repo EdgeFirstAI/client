@@ -2962,6 +2962,18 @@ pub enum SchemaFieldType {
     /// Server-side metadata entry (machine image, entrypoint); not a
     /// user-facing parameter.
     Info,
+    /// Studio experiment reference.
+    Experiment,
+    /// Reference to a stored weights artifact.
+    Weights,
+    /// Studio snapshot reference.
+    Snapshot,
+    /// Environment variable entries.
+    Env,
+    /// Selection from a Studio-provided list.
+    Selection,
+    /// Artifact list.
+    Artifacts,
     /// Any type this client version does not recognize.
     #[serde(other)]
     Unknown,
@@ -3004,9 +3016,9 @@ pub struct SchemaOption {
 /// to discover parameter names, defaults, and valid ranges before
 /// launching a session with `Client::start_training_session`.
 ///
-/// Deserialization is tolerant: unknown JSON keys are ignored and most
-/// fields are optional, so schema evolution on the server does not break
-/// this client.
+/// Deserialization is tolerant: unknown JSON keys are kept in
+/// [`SchemaField::extra`] and most fields are optional, so schema evolution
+/// on the server does not break this client.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct SchemaField {
     /// Parameter name — the key to use in the launch `params` map.
@@ -3067,6 +3079,13 @@ pub struct SchemaField {
     /// Slider fields: number of slider handles (1 = value, 2 = range).
     #[serde(default)]
     pub values: Option<Vec<Parameter>>,
+    /// Show nested `children` when a `bool` field is false instead of true.
+    #[serde(default)]
+    pub show_on_false: bool,
+    /// Every key not modelled by another field (e.g. `job-q`,
+    /// `model_type`, `artifacts_filter`).
+    #[serde(flatten, default)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 /// A validator parameter schema, as returned by

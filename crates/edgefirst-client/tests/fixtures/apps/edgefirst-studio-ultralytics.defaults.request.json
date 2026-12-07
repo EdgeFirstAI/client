@@ -1,0 +1,60 @@
+{
+  "name": "edgefirst-studio-ultralytics",
+  "job_name": "golden",
+  "env": {},
+  "metadata": {
+    "experiment_id": 32
+  },
+  "data": {
+    "session": {
+      "session_name": "golden"
+    },
+    "source_dataset": {
+      "dataset": {
+        "dataset_id": 48,
+        "project_id": 17,
+        "tag_name": "v2",
+        "annotation_set_id": 64,
+        "train_group_name": "train",
+        "val_group_name": "val"
+      }
+    },
+    "destination_experiment": {
+      "experiment_id": 32
+    },
+    "input": {
+      "size": "640x640"
+    },
+    "model": {
+      "model_task": "detection",
+      "model_version": "v8",
+      "model_size": "nano"
+    },
+    "trainer": {
+      "weights": {}
+    },
+    "augment": {
+      "fliplr": 0.5,
+      "flipud": 0,
+      "degrees": 0,
+      "hsv_h": 0.015,
+      "hsv_s": 0.7,
+      "hsv_v": 0.4,
+      "mosaic": 1,
+      "close_mosaic": 10
+    },
+    "export": {
+      "calibration_count": 500,
+      "opset": 13,
+      "end2end": false,
+      "deployment": "whole_frame"
+    },
+    "project_id": 16,
+    "experiment_id": 32,
+    "dataset_id": 48,
+    "annotation_set_id": 64,
+    "train_group_name": "train",
+    "val_group_name": "val",
+    "dataset_tag": "v2"
+  }
+}
