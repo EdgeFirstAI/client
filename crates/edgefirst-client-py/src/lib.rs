@@ -10757,21 +10757,6 @@ impl RestoreResult {
     }
 }
 
-/// EdgeFirst Client Library
-/// This library provides a client for the EdgeFirst API, allowing users to
-/// interact with the EdgeFirst Studio Server and perform various operations
-/// such as logging in, managing projects, and working with datasets and
-/// snapshots.
-///
-/// This is the Python API binding for the EdgeFirst Client Library.  A Rust
-/// library and a command-line interface are also available.  The CLI tool is
-/// bundled with the Python wheel and can be called using the
-/// `edgefirst-client` command.
-///
-/// The Python API is available as the `edgefirst_client` module.  The main
-/// class is `Client`, which provides methods for interacting with the EdgeFirst
-/// Studio Server.  To use the `Client` object you need to create an instance,
-/// with an optional authentication token or username and password.
 /// Builds a training launch request from Python arguments.
 #[allow(clippy::too_many_arguments)]
 fn training_request<'py>(
@@ -10825,6 +10810,21 @@ fn training_request<'py>(
     })
 }
 
+/// EdgeFirst Client Library
+/// This library provides a client for the EdgeFirst API, allowing users to
+/// interact with the EdgeFirst Studio Server and perform various operations
+/// such as logging in, managing projects, and working with datasets and
+/// snapshots.
+///
+/// This is the Python API binding for the EdgeFirst Client Library.  A Rust
+/// library and a command-line interface are also available.  The CLI tool is
+/// bundled with the Python wheel and can be called using the
+/// `edgefirst-client` command.
+///
+/// The Python API is available as the `edgefirst_client` module.  The main
+/// class is `Client`, which provides methods for interacting with the EdgeFirst
+/// Studio Server.  To use the `Client` object you need to create an instance,
+/// with an optional authentication token or username and password.
 #[pymodule(name = "edgefirst_client")]
 fn init(m: &Bound<'_, PyModule>) -> PyResult<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
