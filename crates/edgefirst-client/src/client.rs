@@ -6095,14 +6095,13 @@ impl Client {
     ///
     /// * `train_group` / `val_group: None` → `"train"` / `"val"`, in both
     ///   modes.
-    /// * `tag_name: None` → left unset for a Studio-managed launch, which
-    ///   accepts a dataset without a tag; resolved to the dataset's latest
-    ///   legacy tag (from [`Client::dataset_tags`]) for a user-managed one.
+    /// * `tag_name: None` → the dataset's latest version tag (from
+    ///   [`Client::version_tag_list`]), or HEAD when it has none;
+    ///   `Some("")` is HEAD.
     ///
-    /// Query the trainer's parameter schema with [`Client::trainer_schema`]
-    /// to build the `params` map. Parameters are sent as the trainer's form
-    /// payload, so a schema group is a [`crate::Parameter::Object`] keyed by the
-    /// group name.
+    /// The keys of `params` are dotted parameter paths (for example
+    /// `"trainer.epochs"`); a group key with a [`crate::Parameter::Object`]
+    /// value is also accepted.
     ///
     /// Returns a [`NewTrainingSession`] carrying the training session id and
     /// the backing task id, which [`Client::task_info`] polls for status and
