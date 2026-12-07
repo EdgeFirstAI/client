@@ -45,6 +45,18 @@ fn warn_renamed_deprecated(py: Python<'_>, old: &str, new: &str) -> PyResult<()>
     Ok(())
 }
 
+/// Emit a `DeprecationWarning` with the given message.
+fn warn_deprecated(py: Python<'_>, message: &str) -> PyResult<()> {
+    py.import("warnings")?.call_method1(
+        "warn",
+        (
+            message,
+            py.get_type::<pyo3::exceptions::PyDeprecationWarning>(),
+        ),
+    )?;
+    Ok(())
+}
+
 /// Emit a deprecation warning for methods that take client as a parameter.
 ///
 /// This function calls Python's warnings.warn() to notify users that passing
@@ -109,10 +121,41 @@ fn invalid_as_value_error(err: edgefirst_client::Error) -> Error {
     }
 }
 
+pyo3::create_exception!(
+    edgefirst_client,
+    ParameterValidationError,
+    pyo3::exceptions::PyValueError,
+    "Launch parameters failed validation. ``issues`` lists a ``(path, message)`` pair for every problem found."
+);
+
+/// Builds a `ParameterValidationError` carrying the issues as `(path, message)`
+/// tuples.
+fn parameter_validation_error(
+    message: String,
+    issues: &[edgefirst_client::ParameterIssue],
+) -> PyErr {
+    Python::attach(|py| {
+        let err = ParameterValidationError::new_err(message);
+        let pairs: Vec<(String, String)> = issues
+            .iter()
+            .map(|issue| (issue.path.clone(), issue.message.clone()))
+            .collect();
+        match err.value(py).setattr("issues", pairs) {
+            Ok(()) => err,
+            Err(set_err) => set_err,
+        }
+    })
+}
+
 impl From<Error> for PyErr {
     fn from(err: Error) -> PyErr {
         match err {
             Error::PyErr(err) => err,
+            Error::Error(edgefirst_client::Error::ParameterValidation(issues)) => {
+                let message =
+                    edgefirst_client::Error::ParameterValidation(issues.clone()).to_string();
+                parameter_validation_error(message, &issues)
+            }
             err => pyo3::exceptions::PyRuntimeError::new_err(format!("{}", err)),
         }
     }
@@ -5629,6 +5672,251 @@ impl SchemaOption {
     }
 }
 
+/// A Studio app: its identity, listing flags and parameter schema.
+#[pyclass(module = "edgefirst_client", skip_from_py_object)]
+#[derive(Clone)]
+pub struct App(edgefirst_client::App);
+
+#[pymethods]
+impl App {
+    /// Unique app name.
+    #[getter]
+    pub fn name(&self) -> &str {
+        &self.0.name
+    }
+
+    /// Display title.
+    #[getter]
+    pub fn title(&self) -> &str {
+        &self.0.title
+    }
+
+    /// App version string.
+    #[getter]
+    pub fn version(&self) -> &str {
+        &self.0.version
+    }
+
+    /// App type, for example ``"trainer"``.
+    #[getter]
+    pub fn app_type(&self) -> &str {
+        &self.0.app_type
+    }
+
+    /// Short description.
+    #[getter]
+    pub fn description(&self) -> &str {
+        &self.0.description
+    }
+
+    /// Documentation URL.
+    #[getter]
+    pub fn docs(&self) -> &str {
+        &self.0.docs
+    }
+
+    /// App author.
+    #[getter]
+    pub fn author(&self) -> &str {
+        &self.0.author
+    }
+
+    /// Whether the app is hidden from listings.
+    #[getter]
+    pub fn is_hidden(&self) -> bool {
+        self.0.is_hidden
+    }
+
+    /// Whether users may launch the app.
+    #[getter]
+    pub fn user_launchable(&self) -> bool {
+        self.0.user_launchable
+    }
+
+    /// The app's parameter schema.
+    #[getter]
+    pub fn schema(&self) -> AppSchema {
+        AppSchema(self.0.schema.clone())
+    }
+
+    pub fn __repr__(&self) -> String {
+        format!(
+            "App(name={}, version={}, type={})",
+            self.0.name, self.0.version, self.0.app_type
+        )
+    }
+}
+
+/// The parameter schema of an :py:class:`App`.
+#[pyclass(module = "edgefirst_client", skip_from_py_object)]
+#[derive(Clone)]
+pub struct AppSchema(edgefirst_client::AppSchema);
+
+#[pymethods]
+impl AppSchema {
+    /// Every settable parameter in schema order, addressed by dotted path.
+    pub fn parameters(&self) -> Vec<AppParameter> {
+        self.0.parameters().into_iter().map(AppParameter).collect()
+    }
+}
+
+/// Parses JSON text into the equivalent Python object.
+fn json_to_python<'py>(py: Python<'py>, text: String) -> PyResult<Bound<'py, PyAny>> {
+    py.import("json")?.call_method1("loads", (text,))
+}
+
+fn json_error(err: serde_json::Error) -> PyErr {
+    pyo3::exceptions::PyValueError::new_err(err.to_string())
+}
+
+/// A settable parameter of an app, addressed by its dotted ``path``.
+#[pyclass(module = "edgefirst_client", skip_from_py_object)]
+#[derive(Clone)]
+pub struct AppParameter(edgefirst_client::AppParameter);
+
+#[pymethods]
+impl AppParameter {
+    /// Dotted path of the parameter.
+    #[getter]
+    pub fn path(&self) -> &str {
+        &self.0.path
+    }
+
+    /// The input kind as a lowercase string (``"int"``, ``"select"``, ...).
+    #[getter]
+    pub fn kind(&self) -> String {
+        format!("{:?}", self.0.kind).to_lowercase()
+    }
+
+    /// Display label.
+    #[getter]
+    pub fn label(&self) -> Option<&str> {
+        self.0.label.as_deref()
+    }
+
+    /// Longer description.
+    #[getter]
+    pub fn description(&self) -> Option<&str> {
+        self.0.description.as_deref()
+    }
+
+    /// Default value applied when the parameter is not set.
+    #[getter]
+    pub fn default(&self) -> Option<Parameter> {
+        self.0.default.clone().map(Parameter::from)
+    }
+
+    /// Minimum value.
+    #[getter]
+    pub fn min(&self) -> Option<f64> {
+        self.0.min
+    }
+
+    /// Maximum value.
+    #[getter]
+    pub fn max(&self) -> Option<f64> {
+        self.0.max
+    }
+
+    /// Step size.
+    #[getter]
+    pub fn step(&self) -> Option<f64> {
+        self.0.step
+    }
+
+    /// Option values of a select parameter.
+    #[getter]
+    pub fn options(&self) -> Vec<Parameter> {
+        self.0
+            .options
+            .iter()
+            .cloned()
+            .map(Parameter::from)
+            .collect()
+    }
+
+    /// Whether several options may be chosen.
+    #[getter]
+    pub fn multi_select(&self) -> bool {
+        self.0.multi_select
+    }
+
+    /// Whether a value is required.
+    #[getter]
+    pub fn required(&self) -> bool {
+        self.0.required
+    }
+
+    /// Condition under which the parameter applies, as a dict with a
+    /// ``kind`` of ``"toggle"`` or ``"option"``, or ``None``.
+    #[getter]
+    pub fn condition<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyAny>>> {
+        self.0
+            .condition
+            .as_ref()
+            .map(|condition| {
+                json_to_python(py, serde_json::to_string(condition).map_err(json_error)?)
+            })
+            .transpose()
+    }
+
+    pub fn __repr__(&self) -> String {
+        format!("AppParameter(path={}, kind={})", self.0.path, self.kind())
+    }
+}
+
+/// A validated training launch returned by
+/// :py:meth:`Client.preview_training_session`.
+#[pyclass(module = "edgefirst_client", skip_from_py_object)]
+#[derive(Clone)]
+pub struct TrainingLaunchPlan(edgefirst_client::TrainingLaunchPlan);
+
+#[pymethods]
+impl TrainingLaunchPlan {
+    /// The app that runs the session; ``None`` for a user-managed launch.
+    #[getter]
+    pub fn app(&self) -> Option<App> {
+        self.0.app.clone().map(App)
+    }
+
+    /// RPC method that submits the launch.
+    #[getter]
+    pub fn method(&self) -> &str {
+        &self.0.method
+    }
+
+    /// Exact RPC parameters the launch submits, as a dict.
+    #[getter]
+    pub fn request<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        json_to_python(
+            py,
+            serde_json::to_string(&self.0.request).map_err(json_error)?,
+        )
+    }
+
+    /// Dataset version tag the session trains on; ``None`` is the
+    /// dataset's current state.
+    #[getter]
+    pub fn dataset_tag(&self) -> Option<&str> {
+        self.0.dataset_tag.as_deref()
+    }
+
+    /// Problems that do not prevent the launch.
+    #[getter]
+    pub fn warnings(&self) -> Vec<String> {
+        self.0.warnings.clone()
+    }
+
+    pub fn __repr__(&self) -> String {
+        format!(
+            "TrainingLaunchPlan(method={}, dataset_tag={:?}, warnings={})",
+            self.0.method,
+            self.0.dataset_tag,
+            self.0.warnings.len()
+        )
+    }
+}
+
 /// A single field descriptor from a trainer or validator parameter
 /// schema. Describes one hyperparameter: its name, type, default and
 /// constraints. Nested parameter groups are exposed via ``children``.
@@ -8272,12 +8560,16 @@ impl Client {
         ))
     }
 
-    /// List the trainer types available on the server. Pass a returned
-    /// ``schema_type`` to :py:meth:`trainer_schema` for the full
-    /// parameter schema, or to :py:meth:`start_training_session`.
+    /// List the trainer types available on the server.
+    ///
+    /// Deprecated: use :py:meth:`apps` and :py:meth:`app`.
     #[allow(deprecated)]
     #[tokio_wrap::sync]
-    pub fn trainer_schemas(&self) -> Result<Vec<TrainerSchemaInfo>, Error> {
+    pub fn trainer_schemas(&self, py: Python<'_>) -> Result<Vec<TrainerSchemaInfo>, Error> {
+        warn_deprecated(
+            py,
+            "trainer_schemas is deprecated; use Client.apps / Client.app",
+        )?;
         Ok(self
             .0
             .trainer_schemas()
@@ -8287,12 +8579,20 @@ impl Client {
             .collect())
     }
 
-    /// Fetch the parameter schema for a specific trainer type. The
-    /// returned fields describe the hyperparameters accepted by
-    /// :py:meth:`start_training_session`.
+    /// Fetch the parameter schema for a specific trainer type.
+    ///
+    /// Deprecated: use :py:meth:`app` and ``App.schema.parameters()``.
     #[allow(deprecated)]
     #[tokio_wrap::sync]
-    pub fn trainer_schema(&self, schema_type: &str) -> Result<Vec<SchemaField>, Error> {
+    pub fn trainer_schema(
+        &self,
+        py: Python<'_>,
+        schema_type: &str,
+    ) -> Result<Vec<SchemaField>, Error> {
+        warn_deprecated(
+            py,
+            "trainer_schema is deprecated; use Client.apps / Client.app",
+        )?;
         Ok(self
             .0
             .trainer_schema(schema_type)
@@ -8300,6 +8600,22 @@ impl Client {
             .into_iter()
             .map(SchemaField)
             .collect())
+    }
+
+    /// List Studio apps, optionally restricted to one app type such as
+    /// ``"trainer"``.
+    #[pyo3(signature = (app_type = None))]
+    #[tokio_wrap::sync]
+    pub fn apps(&self, app_type: Option<&str>) -> Result<Vec<App>, Error> {
+        Ok(self.0.apps(app_type).await?.into_iter().map(App).collect())
+    }
+
+    /// Fetch an app by exact name or short name. A short name such as
+    /// ``"ultralytics"`` resolves to the unique trainer app whose name ends
+    /// with ``-ultralytics``. Raises if no app or several apps match.
+    #[tokio_wrap::sync]
+    pub fn app(&self, name: &str) -> Result<App, Error> {
+        Ok(App(self.0.app(name).await?))
     }
 
     /// List the validator schemas available on the server. Each schema
@@ -8318,32 +8634,36 @@ impl Client {
     /// Launch a new training session.
     ///
     /// Studio runs the session on its cloud runner by default, the same
-    /// route the web UI uses, with ``trainer_type`` naming the registered
-    /// app to run. The session trains on a single dataset using
+    /// route the web UI uses, with ``trainer_type`` naming the app to run
+    /// (see :py:meth:`apps`). The session trains on a single dataset using
     /// group-based train/validation splits; ``train_group`` /
     /// ``val_group`` default to the dataset's standard ``train`` / ``val``
     /// groups.
     ///
     /// Pass ``is_local=True`` for a user-managed session: Studio records
-    /// the session but schedules nothing — the caller runs the training
+    /// the session but schedules nothing; the caller runs the training
     /// loop and uploads artifacts and metrics. Cleanup is via
     /// :py:meth:`delete_training_sessions`.
     ///
-    /// ``tag_name`` trains against the dataset's current state when
-    /// omitted; a user-managed session defaults to the dataset's latest
-    /// tag instead and raises if it has none.
+    /// ``tag_name`` defaults to the dataset's latest version tag, or the
+    /// dataset's current state when it has no tags. ``""`` selects the
+    /// current state explicitly.
     ///
-    /// A Studio-managed session sends ``params`` as the trainer's form,
-    /// keyed by schema group name with each group a dict of its
-    /// parameters, e.g. ``{"trainer": {"epochs": 100}}``. See
-    /// :py:meth:`trainer_schema` for the groups a trainer accepts.
+    /// A Studio-managed session takes ``params`` as a dict of dotted
+    /// parameter path to value, e.g. ``{"trainer.train.epochs": 100}``.
+    /// Values are Python scalars or strings. Unset parameters take the
+    /// app's schema defaults. :py:meth:`app` lists the paths an app
+    /// accepts. ``weights_artifact`` names the artifact to load from
+    /// ``weights_session``.
     ///
     /// Returns as soon as the session is launched. Poll the returned
     /// ``task_id`` with :py:meth:`task_info` for status and per-stage
     /// progress.
     ///
-    /// Raises if ``is_kubernetes=True``, which no Studio server
-    /// implements.
+    /// Raises ``ParameterValidationError`` (a ``ValueError``) listing
+    /// every invalid parameter in its ``issues`` attribute, before
+    /// anything is submitted. Raises if ``is_kubernetes=True``, which no
+    /// Studio server implements.
     #[tokio_wrap::sync]
     #[pyo3(signature = (
         project_id,
@@ -8361,6 +8681,7 @@ impl Client {
         weights_session = None,
         is_local = false,
         is_kubernetes = false,
+        weights_artifact = None,
     ))]
     #[allow(clippy::too_many_arguments)]
     pub fn start_training_session<'py>(
@@ -8380,40 +8701,96 @@ impl Client {
         weights_session: Option<Bound<'py, PyAny>>,
         is_local: bool,
         is_kubernetes: bool,
+        weights_artifact: Option<&str>,
     ) -> Result<NewTrainingSession, Error> {
-        let project_id: ProjectID = project_id.try_into()?;
-        let experiment_id: ExperimentID = experiment_id.try_into()?;
-        let dataset_id: DatasetID = dataset_id.try_into()?;
-        let annotation_set_id: AnnotationSetID = annotation_set_id.try_into()?;
-        let weights_session = match weights_session {
-            Some(v) => Some(TrainingSessionID::try_from(v)?.0),
-            None => None,
-        };
-        let mut params_map = HashMap::<String, edgefirst_client::Parameter>::new();
-        for (key, value) in params {
-            let value: Parameter = value.try_into()?;
-            params_map.insert(key, value.into());
-        }
-        let req = edgefirst_client::StartTrainingRequest {
-            project_id: project_id.0,
-            name: name.to_string(),
-            experiment_id: experiment_id.0,
-            trainer_type: trainer_type.to_string(),
-            dataset_id: dataset_id.0,
-            annotation_set_id: annotation_set_id.0,
-            tag_name: tag_name.map(|s| s.to_string()),
-            train_group: train_group.map(|s| s.to_string()),
-            val_group: val_group.map(|s| s.to_string()),
-            session_name: session_name.map(|s| s.to_string()),
-            session_description: session_description.map(|s| s.to_string()),
+        let req = training_request(
+            project_id,
+            name,
+            experiment_id,
+            trainer_type,
+            dataset_id,
+            annotation_set_id,
+            params,
+            tag_name,
+            train_group,
+            val_group,
+            session_name,
+            session_description,
             weights_session,
-            weights_artifact: None,
-            params: params_map,
             is_local,
             is_kubernetes,
-        };
+            weights_artifact,
+        )?;
         let inner = self.0.start_training_session(req).await?;
         Ok(NewTrainingSession { inner })
+    }
+
+    /// Validate a training launch and return the exact request it would
+    /// submit, without launching anything.
+    ///
+    /// Takes the same arguments as :py:meth:`start_training_session` and
+    /// runs the same checks. Raises ``ParameterValidationError`` listing
+    /// every invalid parameter in its ``issues`` attribute.
+    #[tokio_wrap::sync]
+    #[pyo3(signature = (
+        project_id,
+        name,
+        experiment_id,
+        trainer_type,
+        dataset_id,
+        annotation_set_id,
+        params = HashMap::new(),
+        tag_name = None,
+        train_group = None,
+        val_group = None,
+        session_name = None,
+        session_description = None,
+        weights_session = None,
+        is_local = false,
+        is_kubernetes = false,
+        weights_artifact = None,
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    pub fn preview_training_session<'py>(
+        &self,
+        project_id: Bound<'py, PyAny>,
+        name: &str,
+        experiment_id: Bound<'py, PyAny>,
+        trainer_type: &str,
+        dataset_id: Bound<'py, PyAny>,
+        annotation_set_id: Bound<'py, PyAny>,
+        params: HashMap<String, Bound<'py, PyAny>>,
+        tag_name: Option<&str>,
+        train_group: Option<&str>,
+        val_group: Option<&str>,
+        session_name: Option<&str>,
+        session_description: Option<&str>,
+        weights_session: Option<Bound<'py, PyAny>>,
+        is_local: bool,
+        is_kubernetes: bool,
+        weights_artifact: Option<&str>,
+    ) -> Result<TrainingLaunchPlan, Error> {
+        let req = training_request(
+            project_id,
+            name,
+            experiment_id,
+            trainer_type,
+            dataset_id,
+            annotation_set_id,
+            params,
+            tag_name,
+            train_group,
+            val_group,
+            session_name,
+            session_description,
+            weights_session,
+            is_local,
+            is_kubernetes,
+            weights_artifact,
+        )?;
+        Ok(TrainingLaunchPlan(
+            self.0.preview_training_session(&req).await?,
+        ))
     }
 
     #[tokio_wrap::sync]
@@ -10395,6 +10772,59 @@ impl RestoreResult {
 /// class is `Client`, which provides methods for interacting with the EdgeFirst
 /// Studio Server.  To use the `Client` object you need to create an instance,
 /// with an optional authentication token or username and password.
+/// Builds a training launch request from Python arguments.
+#[allow(clippy::too_many_arguments)]
+fn training_request<'py>(
+    project_id: Bound<'py, PyAny>,
+    name: &str,
+    experiment_id: Bound<'py, PyAny>,
+    trainer_type: &str,
+    dataset_id: Bound<'py, PyAny>,
+    annotation_set_id: Bound<'py, PyAny>,
+    params: HashMap<String, Bound<'py, PyAny>>,
+    tag_name: Option<&str>,
+    train_group: Option<&str>,
+    val_group: Option<&str>,
+    session_name: Option<&str>,
+    session_description: Option<&str>,
+    weights_session: Option<Bound<'py, PyAny>>,
+    is_local: bool,
+    is_kubernetes: bool,
+    weights_artifact: Option<&str>,
+) -> Result<edgefirst_client::StartTrainingRequest, Error> {
+    let project_id: ProjectID = project_id.try_into()?;
+    let experiment_id: ExperimentID = experiment_id.try_into()?;
+    let dataset_id: DatasetID = dataset_id.try_into()?;
+    let annotation_set_id: AnnotationSetID = annotation_set_id.try_into()?;
+    let weights_session = match weights_session {
+        Some(v) => Some(TrainingSessionID::try_from(v)?.0),
+        None => None,
+    };
+    let mut params_map = HashMap::<String, edgefirst_client::Parameter>::new();
+    for (key, value) in params {
+        let value: Parameter = value.try_into()?;
+        params_map.insert(key, value.into());
+    }
+    Ok(edgefirst_client::StartTrainingRequest {
+        project_id: project_id.0,
+        name: name.to_string(),
+        experiment_id: experiment_id.0,
+        trainer_type: trainer_type.to_string(),
+        dataset_id: dataset_id.0,
+        annotation_set_id: annotation_set_id.0,
+        tag_name: tag_name.map(|s| s.to_string()),
+        train_group: train_group.map(|s| s.to_string()),
+        val_group: val_group.map(|s| s.to_string()),
+        session_name: session_name.map(|s| s.to_string()),
+        session_description: session_description.map(|s| s.to_string()),
+        weights_session,
+        weights_artifact: weights_artifact.map(|s| s.to_string()),
+        params: params_map,
+        is_local,
+        is_kubernetes,
+    })
+}
+
 #[pymodule(name = "edgefirst_client")]
 fn init(m: &Bound<'_, PyModule>) -> PyResult<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
@@ -10428,6 +10858,14 @@ fn init(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<NewValidationSession>()?;
     m.add_class::<NewTrainingSession>()?;
     m.add_class::<TrainerSchemaInfo>()?;
+    m.add(
+        "ParameterValidationError",
+        m.py().get_type::<ParameterValidationError>(),
+    )?;
+    m.add_class::<App>()?;
+    m.add_class::<AppSchema>()?;
+    m.add_class::<AppParameter>()?;
+    m.add_class::<TrainingLaunchPlan>()?;
     m.add_class::<SchemaField>()?;
     m.add_class::<SchemaOption>()?;
     m.add_class::<ValidatorSchema>()?;
