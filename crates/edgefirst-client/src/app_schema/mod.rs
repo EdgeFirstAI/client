@@ -7,6 +7,9 @@ use crate::{SchemaField, SchemaFieldType};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
+mod catalogue;
+pub use catalogue::{AppParameter, ParameterCondition};
+
 /// A Studio app record as returned by `app.get` and `app.list`.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct App {
