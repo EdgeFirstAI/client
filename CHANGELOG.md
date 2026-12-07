@@ -9,11 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- `Client::start_training_session` (Python `Client.start_training_session`, CLI `start-training-session`) launches a session Studio actually runs. It submits the session as an app job, the route the web UI uses and the only one that reaches the cloud runner, with `trainer_type` naming the registered app or its short name. Previously every launch took the user-managed route regardless of the requested mode, which records the session and its task but schedules nothing, so a launch reported success and then never started. `is_local` (CLI `--local`) still selects that user-managed mode for callers that run the training loop themselves and report progress and artifacts back.
+- `Client::start_training_session` (Python `Client.start_training_session`, CLI `start-training-session`) submits a Studio-managed launch as an app job, the route the web UI uses, so Studio's cloud runner schedules and runs the session. `trainer_type` names the registered app or its short name. `is_local` (CLI `--local`) selects a user-managed session, which Studio records without scheduling, for callers that run the training loop themselves and report progress and artifacts back.
 - A Studio-managed launch submits the same form payload as the web UI, with parameter groups and widget values where the UI puts them and the common ids at the root, and with the app's schema defaults filled in, so a session launched from the client matches one launched in Studio and can be cloned there. `params` takes dotted parameter paths such as `trainer.train.epochs` (CLI `--param trainer.train.epochs=100`); a group name with an object value is still accepted.
-- Every Studio-managed launch is validated against the app's schema and against Studio (experiment, dataset, annotation set, groups, tag and weights) before anything is created, and all problems are reported together as `Error::ParameterValidation` (Python `ParameterValidationError`, CLI exit code 2). An invalid launch fails before any session or task exists.
+- Every Studio-managed launch is validated against the app's schema and against Studio (experiment, dataset, annotation set, groups, tag and weights) before anything is created, and all problems are reported together as `Error::ParameterValidation` (Python `ParameterValidationError`, CLI exit code 2, which a malformed or repeated `--param` also returns). An invalid launch fails before any session or task exists. A `trainer_type` that matches no app or several apps is `Error::InvalidParameters` (Python `ValueError`).
 - With no tag given, both launch modes train against the dataset's latest version tag, or its current state when it has none. A user-managed launch (`--local`) no longer reads the legacy tag list and no longer fails on a dataset without tags.
+- With `is_local` (CLI `--local`), dotted `params` keys are nested into objects, so `trainer.epochs` is sent as `{"trainer": {"epochs": ...}}`. A key with an empty segment, or one that is also the prefix of another key, is reported as `Error::ParameterValidation`.
+- `trainer-schemas` lists the trainer apps from Studio's app list, one per line as `name: title (version)`, and `trainer-schema` prints one line per parameter with its dotted path, type and constraints.
 - `StartTrainingRequest` has a new `weights_artifact` field; struct literals must set it.
+- `SchemaField` has new public fields `show_on_false` and `extra`, and `SchemaFieldType` has new variants (`Experiment`, `Weights`, `Snapshot`, `Env`, `Selection`, `Artifacts`); struct literals and exhaustive matches must be updated.
 
 ### Added
 
@@ -25,12 +28,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Deprecated
 
-- `Client::trainer_schemas` and `Client::trainer_schema` (Python `Client.trainer_schemas` and `Client.trainer_schema`) read a list Studio no longer maintains. Use `Client::apps` and `Client::app`.
+- `Client::trainer_schemas` and `Client::trainer_schema` (Python `Client.trainer_schemas` and `Client.trainer_schema`) read a list Studio no longer maintains. Use `Client::apps` and `Client::app`. The Python methods emit a `DeprecationWarning`.
 
 ### Fixed
 
 - `is_kubernetes` (CLI `--kubernetes`) is refused with an error naming it, rather than silently creating a user-managed session that never runs. No Studio server schedules a training session onto a Kubernetes runner.
-- `--monitor` follows a task to the end instead of stopping at its first finished stage. A task's reported status is the status of its current stage, so the status reads `complete` each time a stage finishes and the monitor took that for the task's own completion: a training run was announced as finished, with a success summary and a zero exit code, as soon as its dataset download completed and before a single epoch ran. A task now counts as finished once it carries an end date later than its creation date, or reports a failed, error or cancelled status.
+- `--monitor` follows a task until the task itself finishes, not its first finished stage. A task counts as finished once it carries an end date later than its creation date, or reports a failed, error or cancelled status.
 
 ## [2.22.0] - 2026-11-30
 
