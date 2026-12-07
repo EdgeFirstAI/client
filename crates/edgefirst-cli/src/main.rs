@@ -527,9 +527,11 @@ enum Command {
         #[clap(long)]
         val_group: Option<String>,
 
-        /// Trainer hyperparameter as KEY=VALUE, repeatable.  Values are
-        /// parsed as JSON (numbers, booleans) and fall back to strings.
-        /// See the trainer-schema command for accepted parameters.
+        /// Trainer hyperparameters as KEY=VALUE, repeatable.  Values are
+        /// parsed as JSON and fall back to strings.  For a cloud session
+        /// KEY is a schema group and VALUE a JSON object of its
+        /// parameters, e.g. trainer={"epochs":100}.  See the
+        /// trainer-schema command for groups and parameters.
         #[clap(long = "param", value_name = "KEY=VALUE")]
         params: Vec<String>,
 
@@ -7966,6 +7968,17 @@ mod tests {
         assert_eq!(
             parse_param("expr=a=b").unwrap(),
             ("expr".to_owned(), Parameter::String("a=b".to_owned()))
+        );
+        // A schema group is a JSON object of its parameters.
+        assert_eq!(
+            parse_param(r#"trainer={"epochs":100,"batch_size":8}"#).unwrap(),
+            (
+                "trainer".to_owned(),
+                Parameter::Object(std::collections::HashMap::from([
+                    ("epochs".to_owned(), Parameter::Integer(100)),
+                    ("batch_size".to_owned(), Parameter::Integer(8)),
+                ]))
+            )
         );
     }
 

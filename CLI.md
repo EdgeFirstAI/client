@@ -1812,7 +1812,7 @@ A launch is detached unless **\--monitor** is given: it prints the new session a
 :   Validation split group name. Defaults to **val**.
 
 **\--param** *KEY=VALUE*
-:   Trainer hyperparameter, repeatable. Values are parsed as JSON (numbers, booleans) and fall back to strings. See **trainer-schema** for accepted parameters.
+:   Trainer hyperparameters, repeatable. Values are parsed as JSON and fall back to strings. A cloud session sends them as the trainer's form, so *KEY* is a schema group name and *VALUE* a JSON object of that group's parameters, e.g. `trainer={"epochs":100}`. See **trainer-schema** for the groups and parameters a trainer accepts.
 
 **\--session-name** *NAME*
 :   Optional display name for the training session.
@@ -1840,7 +1840,7 @@ edgefirst-client start-training-session p-123 \
     --name nightly-run --experiment-id exp-45 \
     --trainer-type modelpack \
     --dataset-id ds-678 --annotation-set-id as-910 \
-    --param epochs=100 --param batch_size=8 --monitor
+    --param 'trainer={"epochs":100,"batch_size":8}' --monitor
 
 # Launch detached against a pinned tag, then follow it later
 edgefirst-client start-training-session p-123 \

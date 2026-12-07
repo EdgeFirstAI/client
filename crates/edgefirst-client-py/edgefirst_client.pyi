@@ -7859,19 +7859,22 @@ class Client:
         is_local: bool = False,
         is_kubernetes: bool = False,
     ) -> "NewTrainingSession":
-        """Launch a new training session (Studio ``cloud.server.start``).
+        """Launch a new training session.
 
-        The session trains on a single dataset using group-based
-        train/validation splits. ``tag_name`` defaults to the dataset's
-        latest tag (it is an error if the dataset has no tags and no
-        tag is named); ``train_group`` / ``val_group`` default to the
+        Studio runs the session on its cloud runner by default, with
+        ``trainer_type`` naming the registered app to run. The session
+        trains on a single dataset using group-based train/validation
+        splits; ``train_group`` / ``val_group`` default to the
         dataset's standard ``train`` / ``val`` groups.
 
         Pass ``is_local=True`` to create a **user-managed** session:
-        the DB row is created but no cloud instance is provisioned —
-        the caller runs the training loop and uploads
-        artifacts/metrics. Cleanup is via
-        :py:meth:`delete_training_sessions`.
+        Studio records the session but schedules nothing — the caller
+        runs the training loop and uploads artifacts/metrics. Cleanup
+        is via :py:meth:`delete_training_sessions`.
+
+        Returns as soon as the session is launched. Poll the returned
+        ``task_id`` with :py:meth:`task_info` for status and per-stage
+        progress.
 
         Args:
             project_id: Project owning the experiment and dataset.
@@ -7882,10 +7885,15 @@ class Client:
             dataset_id: Dataset to train on.
             annotation_set_id: Annotation set providing the
                 ground-truth labels.
-            params: Trainer hyperparameters keyed by schema parameter
-                name; see :py:meth:`trainer_schema`.
-            tag_name: Dataset tag to train against; defaults to the
-                latest tag.
+            params: Trainer hyperparameters; see
+                :py:meth:`trainer_schema`. A Studio-managed session
+                sends them as the trainer's form, keyed by schema group
+                name with each group a dict of its parameters, e.g.
+                ``{"trainer": {"epochs": 100}}``.
+            tag_name: Dataset tag to train against. Omitted, a
+                Studio-managed session trains against the dataset's
+                current state and a user-managed one uses the latest
+                tag.
             train_group: Training split group name; defaults to
                 ``"train"``.
             val_group: Validation split group name; defaults to
@@ -7894,19 +7902,20 @@ class Client:
             session_description: Optional session description.
             weights_session: Optional source training session for
                 transfer-learning weights.
-            is_local: ``True`` for a user-managed session with no
-                cloud provisioning.
-            is_kubernetes: ``True`` to schedule onto the
-                organization's Kubernetes runner.
+            is_local: ``True`` for a user-managed session that Studio
+                records but does not schedule.
+            is_kubernetes: Not supported by any Studio server; ``True``
+                is refused.
 
         Returns:
             NewTrainingSession: Backing task id and the freshly-minted
             ``TrainingSessionID``.
 
         Raises:
-            Error: ``InvalidParameters`` if the dataset has no tags
-                and no ``tag_name`` was provided; ``PermissionDenied``
-                if the caller can't write to the target project.
+            Error: ``InvalidParameters`` if ``is_kubernetes`` is set,
+                or if a user-managed launch names no ``tag_name`` and
+                the dataset has no tags; ``PermissionDenied`` if the
+                caller can't write to the target project.
         """
         ...
 

@@ -1779,20 +1779,17 @@ impl Display for NewValidationSession {
 /// Launches a new training session against a single dataset using
 /// group-based train/validation splits. When `train_group` / `val_group`
 /// are `None`, the dataset's default split groups (`"train"` / `"val"`)
-/// are used. When `tag_name` is `None`, the dataset's most recent tag is
-/// used.
+/// are used.
 ///
 /// The hyperparameters in `params` are trainer-specific; query the
 /// trainer's parameter schema with `Client::trainer_schema` (using a
 /// `schema_type` from `Client::trainer_schemas`) to discover the
-/// accepted parameter names, defaults, and ranges.
+/// accepted groups, parameter names, defaults, and ranges.
 ///
-/// Set `is_local: true` for a **user-managed** session: the session row
-/// is created and fully usable for artifact/metric uploads, but no cloud
-/// instance is provisioned — the caller runs the training loop
-/// themselves. `is_kubernetes: true` schedules onto the organization's
-/// Kubernetes runner; with both flags false the server provisions a
-/// cloud (AWS EC2) instance.
+/// By default the session runs on Studio's cloud runner. Set
+/// `is_local: true` for a **user-managed** session: the session row is
+/// created and fully usable for artifact/metric uploads, but nothing is
+/// scheduled — the caller runs the training loop themselves.
 #[derive(Debug, Clone)]
 pub struct StartTrainingRequest {
     /// Project owning the experiment and dataset.
@@ -1825,7 +1822,9 @@ pub struct StartTrainingRequest {
     pub session_description: Option<String>,
     /// Optional source session for transfer-learning weights.
     pub weights_session: Option<TrainingSessionID>,
-    /// Trainer hyperparameters, keyed by schema parameter name.
+    /// Trainer hyperparameters. A Studio-managed session sends them as the
+    /// trainer's form, keyed by schema group name with each group a
+    /// [`Parameter::Object`] of its parameters.
     pub params: HashMap<String, Parameter>,
     /// Create a user-managed session: Studio records the session but
     /// schedules nothing, and the caller runs the training loop and reports

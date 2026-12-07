@@ -6025,7 +6025,7 @@ impl Client {
     ///
     /// Query the trainer's parameter schema with [`Client::trainer_schema`]
     /// to build the `params` map. Parameters are sent as the trainer's form
-    /// payload, so a schema group is a [`Parameter::Object`] keyed by the
+    /// payload, so a schema group is a [`crate::Parameter::Object`] keyed by the
     /// group name.
     ///
     /// Returns a [`NewTrainingSession`] carrying the training session id and

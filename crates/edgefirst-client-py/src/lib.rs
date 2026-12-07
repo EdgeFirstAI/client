@@ -8331,6 +8331,11 @@ impl Client {
     /// omitted; a user-managed session defaults to the dataset's latest
     /// tag instead and raises if it has none.
     ///
+    /// A Studio-managed session sends ``params`` as the trainer's form,
+    /// keyed by schema group name with each group a dict of its
+    /// parameters, e.g. ``{"trainer": {"epochs": 100}}``. See
+    /// :py:meth:`trainer_schema` for the groups a trainer accepts.
+    ///
     /// Returns as soon as the session is launched. Poll the returned
     /// ``task_id`` with :py:meth:`task_info` for status and per-stage
     /// progress.
