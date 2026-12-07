@@ -8405,6 +8405,7 @@ impl Client {
             session_name: session_name.map(|s| s.to_string()),
             session_description: session_description.map(|s| s.to_string()),
             weights_session,
+            weights_artifact: None,
             params: params_map,
             is_local,
             is_kubernetes,

@@ -6074,8 +6074,7 @@ fn test_update_training_session_requires_field() -> Result<(), Box<dyn std::erro
 }
 
 /// Full lifecycle against the live test server: launch a user-managed
-/// training session, rename it, verify, and delete it. Skips gracefully
-/// when the test dataset has no version tags (launch requires one).
+/// training session, rename it, verify, and delete it.
 #[test]
 fn test_training_session_lifecycle() -> Result<(), Box<dyn std::error::Error>> {
     let project_id = match get_project_id_by_name("Unit Testing")? {
@@ -6102,7 +6101,7 @@ fn test_training_session_lifecycle() -> Result<(), Box<dyn std::error::Error>> {
     let (dataset_id, annotation_set_id) =
         get_dataset_and_first_annotation_set(&get_test_dataset())?;
 
-    let start_cmd = |tag: Option<&str>| {
+    let output = {
         let mut cmd = edgefirst_cmd();
         cmd.arg("start-training-session")
             .arg(&project_id)
@@ -6119,25 +6118,11 @@ fn test_training_session_lifecycle() -> Result<(), Box<dyn std::error::Error>> {
             .arg("--param")
             .arg("epochs=1")
             .arg("--local");
-        if let Some(tag) = tag {
-            cmd.arg("--tag").arg(tag);
-        }
-        cmd
+        cmd.output()?
     };
-
-    let mut output = start_cmd(None).output()?;
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-        if !stderr.contains("no version tags") {
-            return Err(format!("start-training-session failed: {stderr}").into());
-        }
-        // The test dataset has no version tags; retry with an explicit
-        // empty tag (an untagged run), which the server accepts.
-        output = start_cmd(Some("")).output()?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(format!("start-training-session --tag '' failed: {stderr}").into());
-        }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("start-training-session failed: {stderr}").into());
     }
 
     // Output format: "Started training session task task-x session t-y"

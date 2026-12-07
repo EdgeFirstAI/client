@@ -1798,18 +1798,16 @@ pub struct StartTrainingRequest {
     pub name: String,
     /// Experiment (trainer) the session belongs to.
     pub experiment_id: ExperimentID,
-    /// Trainer schema type (e.g. `"modelpack"`), from
-    /// `Client::trainer_schemas`.
+    /// Name of the app to run, either its exact name or its short name (see
+    /// `Client::app`).
     pub trainer_type: String,
     /// Dataset to train on.
     pub dataset_id: DatasetID,
     /// Annotation set providing the ground-truth labels.
     pub annotation_set_id: AnnotationSetID,
-    /// Dataset tag to train against. `None` trains against the dataset's
-    /// current state for a Studio-managed session; for a user-managed one it
-    /// selects the latest tag (resolved via the legacy
-    /// [`Tag`]/`Client::dataset_tags` list, not
-    /// [`VersionTag`]/`Client::version_tag_list`).
+    /// Dataset version tag to train against. `None` selects the dataset's
+    /// latest version tag, or HEAD when it has none, in both modes.
+    /// `Some("")` selects HEAD.
     pub tag_name: Option<String>,
     /// Training split group name; `None` uses the default `"train"`.
     pub train_group: Option<String>,
@@ -1822,9 +1820,12 @@ pub struct StartTrainingRequest {
     pub session_description: Option<String>,
     /// Optional source session for transfer-learning weights.
     pub weights_session: Option<TrainingSessionID>,
-    /// Trainer hyperparameters. A Studio-managed session sends them as the
-    /// trainer's form, keyed by schema group name with each group a
-    /// [`Parameter::Object`] of its parameters.
+    /// Artifact file in `weights_session` to use as the starting weights;
+    /// required together with `weights_session` for a Studio-managed launch.
+    pub weights_artifact: Option<String>,
+    /// Trainer parameters keyed by dotted parameter path (for example
+    /// `"trainer.epochs"`). A group key with a [`Parameter::Object`] value
+    /// is also accepted.
     pub params: HashMap<String, Parameter>,
     /// Create a user-managed session: Studio records the session but
     /// schedules nothing, and the caller runs the training loop and reports

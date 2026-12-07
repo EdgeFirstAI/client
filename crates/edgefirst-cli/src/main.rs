@@ -4486,6 +4486,7 @@ async fn handle_start_training_session(
         session_name: args.session_name,
         session_description: args.session_description,
         weights_session: args.weights_session.map(TryInto::try_into).transpose()?,
+        weights_artifact: None,
         params,
         is_local: args.local,
         is_kubernetes: args.kubernetes,

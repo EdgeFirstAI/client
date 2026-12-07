@@ -6072,10 +6072,7 @@ impl Client {
     /// dataset-versioning feature — see [`Client::version_tag_list`] for
     /// named, immutable version tags with full snapshot/restore support.
     /// [`Tag`] here is creation-ordered; the highest [`Tag::id`] is treated
-    /// as the most recent one. [`Client::start_training_session`] uses this
-    /// method internally to resolve the latest tag when the request does not
-    /// name one, which is currently the only place this legacy list is
-    /// consulted for versioning-adjacent behavior.
+    /// as the most recent one.
     #[cfg_attr(feature = "profiling", tracing::instrument(skip(self)))]
     pub async fn dataset_tags(&self, dataset_id: DatasetID) -> Result<Vec<Tag>, Error> {
         let params = HashMap::from([("dataset_id", dataset_id)]);
@@ -6114,8 +6111,8 @@ impl Client {
     /// # Errors
     ///
     /// Returns [`Error::InvalidParameters`] if
-    /// [`StartTrainingRequest::is_kubernetes`] is set, or if a user-managed
-    /// launch names no tag and the dataset has none. Surfaces any RPC error
+    /// [`StartTrainingRequest::is_kubernetes`] is set or `params` holds
+    /// invalid parameter paths. Surfaces any RPC error
     /// from the launch; a `PermissionDenied` indicates the caller can't
     /// write to the target project.
     #[cfg_attr(feature = "profiling", tracing::instrument(skip(self, req)))]
@@ -6132,6 +6129,26 @@ impl Client {
             self.start_user_managed_training_session(req).await
         } else {
             self.start_studio_training_session(req).await
+        }
+    }
+
+    /// Resolve the dataset tag for a launch: `Some("")` is HEAD, a named tag
+    /// is used as given, and `None` is the latest version tag (greatest
+    /// serial, then creation time) or HEAD when the dataset has none.
+    async fn resolve_dataset_tag(
+        &self,
+        dataset_id: DatasetID,
+        requested: Option<&str>,
+    ) -> Result<Option<String>, Error> {
+        match requested {
+            Some("") => Ok(None),
+            Some(tag) => Ok(Some(tag.to_owned())),
+            None => Ok(self
+                .version_tag_list(dataset_id)
+                .await?
+                .into_iter()
+                .max_by_key(|tag| (tag.serial(), tag.created_at()))
+                .map(|tag| tag.name().to_owned())),
         }
     }
 
@@ -6213,23 +6230,19 @@ impl Client {
         &self,
         req: StartTrainingRequest,
     ) -> Result<NewTrainingSession, Error> {
-        // The server requires a concrete tag name; resolve "latest"
-        // client-side from the creation-ordered tag list.
-        let tag_name = match req.tag_name {
-            Some(tag) => tag,
-            None => self
-                .dataset_tags(req.dataset_id)
-                .await?
-                .into_iter()
-                .max_by_key(|tag| tag.id)
-                .map(|tag| tag.name)
-                .ok_or_else(|| {
-                    Error::InvalidParameters(format!(
-                        "dataset {} has no version tags; create one or specify tag_name",
-                        req.dataset_id
-                    ))
-                })?,
-        };
+        let tag_name = self
+            .resolve_dataset_tag(req.dataset_id, req.tag_name.as_deref())
+            .await?
+            .unwrap_or_default();
+        let nested = crate::nest_dotted_params(&req.params).map_err(|issues| {
+            Error::InvalidParameters(
+                issues
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("; "),
+            )
+        })?;
 
         let mut body = serde_json::Map::new();
         body.insert("type".into(), serde_json::Value::String("trainer".into()));
@@ -6270,7 +6283,7 @@ impl Client {
             "val_group_name".into(),
             serde_json::Value::String(req.val_group.unwrap_or_else(|| "val".into())),
         );
-        inner.insert("params".into(), serde_json::to_value(req.params)?);
+        inner.insert("params".into(), serde_json::Value::Object(nested));
         // The server requires `session_name`; default to the task name,
         // matching how the Studio UI derives it.
         inner.insert(
@@ -6285,6 +6298,12 @@ impl Client {
         }
         if let Some(id) = req.weights_session {
             inner.insert("weights_session".into(), serde_json::to_value(id)?);
+        }
+        if let Some(artifact) = req.weights_artifact {
+            inner.insert(
+                "weights_artifact".into(),
+                serde_json::Value::String(artifact),
+            );
         }
         body.insert("params".into(), serde_json::Value::Object(inner));
 
