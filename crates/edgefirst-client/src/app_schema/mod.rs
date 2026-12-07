@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 
 mod catalogue;
+mod launch;
 pub use catalogue::{AppParameter, ParameterCondition};
+pub use launch::LaunchValues;
 
 /// A Studio app record as returned by `app.get` and `app.list`.
 #[derive(Serialize, Deserialize, Debug, Clone)]
