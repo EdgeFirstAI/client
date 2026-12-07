@@ -101,6 +101,8 @@ class _StudioStub(BaseHTTPRequestHandler):
                 reply = {"result": _fixture(name)}
             else:
                 reply = {"error": {"code": 101, "message": "no rows"}}
+        elif method == "trainer.server.schema" and "type" in params:
+            reply = {"result": []}
         elif method == "app.list":
             reply = {"result": [_fixture(name) for name in APP_NAMES]}
         elif method == "job.run":
@@ -219,6 +221,23 @@ class TestTrainerApps(unittest.TestCase):
             ("trainer.train.epochs", "900 is above the maximum 500"), err.issues
         )
 
+    def test_invalid_start_submits_nothing(self):
+        with self.assertRaises(ec.ParameterValidationError) as ctx:
+            self.client.start_training_session(
+                16,
+                "golden",
+                32,
+                "modelpack",
+                48,
+                64,
+                params={"trainer.train.epochs": 900},
+            )
+        self.assertIn(
+            ("trainer.train.epochs", "900 is above the maximum 500"),
+            ctx.exception.issues,
+        )
+        self.assertFalse(self.record.exists())
+
     def test_unknown_trainer_type_raises_value_error(self):
         with self.assertRaises(ValueError) as ctx:
             self.preview("nonesuch")
@@ -228,6 +247,8 @@ class TestTrainerApps(unittest.TestCase):
     def test_deprecated_schema_calls_warn(self):
         with self.assertWarns(DeprecationWarning):
             self.client.trainer_schemas()
+        with self.assertWarns(DeprecationWarning):
+            self.assertEqual(self.client.trainer_schema("modelpack"), [])
 
 
 if __name__ == "__main__":

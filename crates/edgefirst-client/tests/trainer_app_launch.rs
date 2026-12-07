@@ -107,10 +107,7 @@ async fn apps_without_a_type_sends_an_empty_filter() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/api"))
-        .and(body_partial_json(json!({
-            "method": "app.list",
-            "params": {"filter": {}}
-        })))
+        .and(rpc_method_body("app.list"))
         .respond_with(ResponseTemplate::new(200).set_body_json(rpc_result(all_fixtures())))
         .expect(1)
         .mount(&server)
@@ -118,6 +115,14 @@ async fn apps_without_a_type_sends_an_empty_filter() {
     let client = client_for(&server.uri());
 
     assert_eq!(client.apps(None).await.expect("apps").len(), 3);
+    let requests = server.received_requests().await.expect("recorded requests");
+    let lists: Vec<serde_json::Value> = requests
+        .iter()
+        .map(|r| serde_json::from_slice(&r.body).expect("rpc body"))
+        .filter(|body: &serde_json::Value| body["method"] == "app.list")
+        .collect();
+    assert_eq!(lists.len(), 1);
+    assert_eq!(lists[0]["params"], json!({"filter": {}}));
 }
 
 #[tokio::test]
