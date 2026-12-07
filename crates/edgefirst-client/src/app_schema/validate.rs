@@ -16,7 +16,7 @@ pub(super) fn validate(
 ) -> Vec<ParameterIssue> {
     let mut out = Vec::new();
     walk(&mut schema.fields().iter(), data, "", &mut out);
-    check_weights(schema, values, &mut out);
+    check_weights(schema, data, values, &mut out);
     out
 }
 
@@ -194,31 +194,123 @@ fn check_select(
     }
 }
 
-fn find_weights(fields: &[SchemaField]) -> Option<&SchemaField> {
-    fields.iter().find_map(|f| {
-        if f.field_type == Some(SchemaFieldType::Weights) {
-            return Some(f);
-        }
-        find_weights(&f.children)
-            .or_else(|| f.options.iter().find_map(|o| find_weights(&o.children)))
-    })
+/// A weights field with its dotted path and, when it sits in an inactive
+/// branch, the branch that disables it.
+struct WeightsSite<'f> {
+    field: &'f SchemaField,
+    path: String,
+    inactive: Option<String>,
 }
 
-fn check_weights(schema: &AppSchema, values: &LaunchValues, out: &mut Vec<ParameterIssue>) {
+fn weights_sites<'f>(
+    fields: &mut dyn Iterator<Item = &'f SchemaField>,
+    node: Option<&Map<String, Value>>,
+    prefix: &str,
+    inactive: Option<&str>,
+    out: &mut Vec<WeightsSite<'f>>,
+) {
+    use SchemaFieldType::{Bool, Group, Select, Weights};
+    for field in fields {
+        let Some(name) = field.name.as_deref() else {
+            continue;
+        };
+        let path = join(prefix, name);
+        let child = node.and_then(|n| n.get(name)).and_then(Value::as_object);
+        match field.field_type {
+            Some(Weights) => out.push(WeightsSite {
+                field,
+                path,
+                inactive: inactive.map(str::to_string),
+            }),
+            Some(Group) => weights_sites(&mut field.children.iter(), child, &path, inactive, out),
+            Some(Bool) => {
+                let off_key = format!("{name}__on_false");
+                let off = node
+                    .and_then(|n| n.get(&off_key))
+                    .and_then(Value::as_object);
+                let (on_reason, off_reason) = if child.is_some() {
+                    (None, Some(format!("'{path}', which is on")))
+                } else {
+                    (Some(format!("'{path}', which is off")), None)
+                };
+                weights_sites(
+                    &mut field.children.iter().filter(|c| !c.show_on_false),
+                    child,
+                    &path,
+                    inactive.or(on_reason.as_deref()),
+                    out,
+                );
+                weights_sites(
+                    &mut field.children.iter().filter(|c| c.show_on_false),
+                    off,
+                    &path,
+                    inactive.or(off_reason.as_deref()),
+                    out,
+                );
+            }
+            Some(Select) => {
+                for option in &field.options {
+                    let Some(key) = option.name.as_ref().map(option_key) else {
+                        continue;
+                    };
+                    let chosen = child.and_then(|m| m.get(&key)).and_then(Value::as_object);
+                    let reason = chosen
+                        .is_none()
+                        .then(|| format!("option '{key}' of '{path}', which is not chosen"));
+                    weights_sites(
+                        &mut option.children.iter(),
+                        chosen,
+                        &path,
+                        inactive.or(reason.as_deref()),
+                        out,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn check_weights(
+    schema: &AppSchema,
+    data: &Map<String, Value>,
+    values: &LaunchValues,
+    out: &mut Vec<ParameterIssue>,
+) {
     let session = values.weights_session.is_some();
     let artifact = values.weights_artifact.as_deref();
-    let Some(weights) = find_weights(schema.fields()) else {
-        if session || artifact.is_some() {
-            let app = schema
-                .info()
-                .and_then(|i| i.name.as_deref())
-                .unwrap_or("this app");
-            out.push(issue(
-                "weights_session",
-                format!("app '{app}' does not accept weights"),
-            ));
+    let given = session || artifact.is_some();
+    let mut sites = Vec::new();
+    weights_sites(
+        &mut schema.fields().iter(),
+        Some(data),
+        "",
+        None,
+        &mut sites,
+    );
+    let weights = match sites.iter().find(|site| site.inactive.is_none()) {
+        Some(site) => site.field,
+        None => {
+            if !given {
+                return;
+            }
+            let message = match sites.first() {
+                Some(WeightsSite {
+                    path,
+                    inactive: Some(branch),
+                    ..
+                }) => format!("is not used: '{path}' is inside {branch}"),
+                _ => {
+                    let app = schema
+                        .info()
+                        .and_then(|i| i.name.as_deref())
+                        .unwrap_or("this app");
+                    format!("app '{app}' does not accept weights")
+                }
+            };
+            out.push(issue("weights_session", message));
+            return;
         }
-        return;
     };
     if session && artifact.is_none() {
         out.push(issue(
@@ -456,6 +548,98 @@ mod tests {
         assert_eq!(
             found,
             [p("weights_artifact", "must be one of: .a, .b files")]
+        );
+    }
+
+    fn weights_values(pairs: &[(&str, Parameter)]) -> LaunchValues {
+        let mut values = golden_values();
+        values.weights_session = Some(crate::TrainingSessionID::from(1));
+        values.weights_artifact = Some("best.keras".into());
+        for (k, v) in pairs {
+            values.params.insert((*k).to_string(), v.clone());
+        }
+        values
+    }
+
+    fn toggled_weights(default: bool, show_on_false: bool) -> AppSchema {
+        inline(json!([{
+            "name": "trainer", "type": "group", "children": [{
+                "name": "train", "type": "bool", "default": default,
+                "children": [
+                    {"name": "epochs", "type": "int", "default": 10},
+                    {"name": "weights", "type": "weights", "show_on_false": show_on_false}
+                ]
+            }]
+        }]))
+    }
+
+    #[test]
+    fn weights_under_an_off_toggle_are_not_used() {
+        let found = toggled_weights(false, false)
+            .build_launch_data(&weights_values(&[]))
+            .unwrap_err();
+        assert_eq!(
+            found,
+            [p(
+                "weights_session",
+                "is not used: 'trainer.train.weights' is inside 'trainer.train', which is off"
+            )]
+        );
+
+        toggled_weights(true, false)
+            .build_launch_data(&weights_values(&[]))
+            .unwrap();
+        toggled_weights(false, false)
+            .build_launch_data(&weights_values(&[(
+                "trainer.train",
+                Parameter::Boolean(true),
+            )]))
+            .unwrap();
+    }
+
+    #[test]
+    fn weights_under_an_off_branch_are_not_used_while_on() {
+        let found = toggled_weights(false, true)
+            .build_launch_data(&weights_values(&[(
+                "trainer.train",
+                Parameter::Boolean(true),
+            )]))
+            .unwrap_err();
+        assert_eq!(
+            found,
+            [p(
+                "weights_session",
+                "is not used: 'trainer.train.weights' is inside 'trainer.train', which is on"
+            )]
+        );
+        toggled_weights(false, true)
+            .build_launch_data(&weights_values(&[]))
+            .unwrap();
+    }
+
+    #[test]
+    fn weights_under_an_unchosen_option_are_not_used() {
+        let schema = inline(json!([{
+            "name": "mode", "type": "select", "default": "scratch",
+            "options": [
+                {"name": "scratch", "children": [{"name": "epochs", "type": "int", "default": 1}]},
+                {"name": "finetune", "children": [{"name": "weights", "type": "weights"}]}
+            ]
+        }]));
+        let found = schema.build_launch_data(&weights_values(&[])).unwrap_err();
+        assert_eq!(
+            found,
+            [p(
+                "weights_session",
+                "is not used: 'mode.weights' is inside option 'finetune' of 'mode', which is not chosen"
+            )]
+        );
+        let data = schema
+            .build_launch_data(&weights_values(&[("mode", s("finetune"))]))
+            .unwrap();
+        assert_eq!(
+            data["mode"],
+            json!({"finetune":{"weights":{"weights_session":"t-1","weights_artifact":"best.keras"}}})
         );
     }
 

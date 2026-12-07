@@ -55,10 +55,10 @@ impl AppSchema {
         values: &LaunchValues,
     ) -> Result<Map<String, Value>, Vec<ParameterIssue>> {
         let mut data = seed_fields(self.fields());
-        place_widgets(self.fields(), &mut data, values);
         let mut applier = Applier::new(self.fields(), &mut data, &values.params);
         applier.run();
         let mut issues = applier.issues;
+        place_widgets(self.fields(), &mut data, values);
         apply_active(self.fields(), &mut data);
         issues.extend(validate(self, &data, values));
         insert_root_ids(&mut data, values);
@@ -262,7 +262,10 @@ fn place_widgets(fields: &[SchemaField], node: &mut Map<String, Value>, values: 
             }
             Some(Bool) => {
                 if let Some(Value::Object(m)) = node.get_mut(name) {
-                    place_widgets(&field.children, m, values);
+                    place_widgets(&on_children(field), m, values);
+                }
+                if let Some(Value::Object(m)) = node.get_mut(&format!("{name}__on_false")) {
+                    place_widgets(&off_children(field), m, values);
                 }
             }
             Some(Select) => {
@@ -419,6 +422,57 @@ mod tests {
         };
         assert_eq!(build(false)["g"], json!({"t__on_false":{"off":2}}));
         assert_eq!(build(true)["g"], json!({"t":{"on":1}}));
+    }
+
+    fn weights_values() -> LaunchValues {
+        let mut values = golden_values();
+        values.weights_session = Some(TrainingSessionID::from(0xabc));
+        values.weights_artifact = Some("best.keras".into());
+        values
+    }
+
+    fn toggled_weights_schema(show_on_false: bool) -> AppSchema {
+        serde_json::from_value(json!([{
+            "name": "trainer", "type": "group", "children": [{
+                "name": "train", "type": "bool", "default": false,
+                "children": [
+                    {"name": "epochs", "type": "int", "default": 10},
+                    {"name": "weights", "type": "weights", "show_on_false": show_on_false}
+                ]
+            }]
+        }]))
+        .unwrap()
+    }
+
+    #[test]
+    fn widgets_are_placed_under_a_toggle_switched_on_by_a_param() {
+        let mut values = weights_values();
+        values
+            .params
+            .insert("trainer.train.epochs".into(), Parameter::Integer(3));
+        let data = toggled_weights_schema(false)
+            .build_launch_data(&values)
+            .unwrap();
+        assert_eq!(
+            data["trainer"],
+            json!({"train":{
+                "epochs":3,
+                "weights":{"weights_session":"t-abc","weights_artifact":"best.keras"}
+            }})
+        );
+    }
+
+    #[test]
+    fn widgets_are_placed_under_an_off_branch() {
+        let data = toggled_weights_schema(true)
+            .build_launch_data(&weights_values())
+            .unwrap();
+        assert_eq!(
+            data["trainer"],
+            json!({"train__on_false":{
+                "weights":{"weights_session":"t-abc","weights_artifact":"best.keras"}
+            }})
+        );
     }
 
     #[test]
