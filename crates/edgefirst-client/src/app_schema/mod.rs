@@ -9,8 +9,27 @@ use std::fmt;
 
 mod catalogue;
 mod launch;
+mod params;
+#[cfg(test)]
+mod test_util;
 pub use catalogue::{AppParameter, ParameterCondition};
-pub use launch::{LaunchValues, nest_dotted_params};
+pub use launch::LaunchValues;
+pub use params::nest_dotted_params;
+
+fn issue(path: &str, message: impl Into<String>) -> ParameterIssue {
+    ParameterIssue {
+        path: path.to_string(),
+        message: message.into(),
+    }
+}
+
+fn join(prefix: &str, name: &str) -> String {
+    if prefix.is_empty() {
+        name.to_string()
+    } else {
+        format!("{prefix}.{name}")
+    }
+}
 
 /// A Studio app record as returned by `app.get` and `app.list`.
 #[derive(Serialize, Deserialize, Debug, Clone)]

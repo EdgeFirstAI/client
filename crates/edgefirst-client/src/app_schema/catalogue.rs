@@ -3,7 +3,7 @@
 
 //! Flat catalogue of the settable parameters of an app schema.
 
-use super::AppSchema;
+use super::{AppSchema, join};
 use crate::{Parameter, SchemaField, SchemaFieldType};
 use serde::Serialize;
 
@@ -75,14 +75,6 @@ pub(crate) fn is_settable(field: &SchemaField) -> bool {
         ),
         Some(Slider | Int | Float | Select | Date | Project | Bool) => true,
         _ => false,
-    }
-}
-
-fn join(prefix: &str, name: &str) -> String {
-    if prefix.is_empty() {
-        name.to_string()
-    } else {
-        format!("{prefix}.{name}")
     }
 }
 
