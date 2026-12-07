@@ -6505,7 +6505,11 @@ impl Client {
         let Some(session) = req.weights_session else {
             return Ok(Vec::new());
         };
-        if found(self.training_session(session).await)?.is_none() {
+        let params = HashMap::from([("trainer_session_id", session)]);
+        let probe = self
+            .rpc::<_, serde_json::Value>("trainer.session.get".to_owned(), Some(params))
+            .await;
+        if found(probe)?.is_none() {
             return Ok(vec![launch_issue(
                 "weights_session",
                 format!("training session {session} not found"),

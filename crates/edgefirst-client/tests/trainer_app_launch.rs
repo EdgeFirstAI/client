@@ -675,6 +675,37 @@ async fn preview_checks_weights() {
 }
 
 #[tokio::test]
+async fn preview_accepts_any_weights_session_body() {
+    let server = MockServer::start().await;
+    mock_world(&server, fixture("modelpack")).await;
+    mock_rpc(
+        &server,
+        "trainer.session.get",
+        rpc_result(json!({"id": 0x1633})),
+    )
+    .await;
+    mock_rpc(
+        &server,
+        "trainer.get_artifacts",
+        rpc_result(json!([{"name": "best.keras", "modelType": "modelpack"}])),
+    )
+    .await;
+    let client = client_for(&server.uri());
+
+    let mut req = launch_request("modelpack");
+    req.weights_session = Some(TrainingSessionID::from(0x1633u64));
+    req.weights_artifact = Some("best.keras".into());
+    let plan = client
+        .preview_training_session(&req)
+        .await
+        .expect("preview");
+    assert_eq!(
+        plan.request["data"]["trainer"]["weights"],
+        json!({"weights_session": "t-1633", "weights_artifact": "best.keras"})
+    );
+}
+
+#[tokio::test]
 async fn preview_reports_a_missing_weights_session() {
     let server = MockServer::start().await;
     mock_world(&server, fixture("modelpack")).await;
