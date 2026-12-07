@@ -1857,6 +1857,9 @@ A launch is detached unless **\--monitor** is given: it prints the new session a
 0
 :   The launch was submitted, or the dry run is valid.
 
+1
+:   Any other error. A single line `error: <message>` is printed to stderr.
+
 2
 :   The launch failed validation: a malformed or repeated **\--param**, an invalid parameter, or a failed Studio check. Nothing was submitted.
 
@@ -2102,7 +2105,10 @@ List the validator schemas available on the server. Each schema describes the pa
 :   Success
 
 **1**
-:   General error (authentication failure, network error, invalid parameters)
+:   General error (authentication failure, network error, invalid parameters). A single line `error: <message>` is printed to stderr.
+
+**2**
+:   Invalid training launch parameters
 
 **101**
 :   Test failure (when running tests)

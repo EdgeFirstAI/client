@@ -322,3 +322,33 @@ async fn trainer_schemas_lists_apps() {
         "{stdout}"
     );
 }
+
+#[tokio::test]
+async fn unknown_app_prints_the_error_message() {
+    let server = MockServer::start().await;
+    mock_rpc(
+        &server,
+        "app.get",
+        json!({ "jsonrpc": "2.0", "id": "0", "error": { "code": 101, "message": "not found" } }),
+    )
+    .await;
+    mock_world(&server, fixture("modelpack")).await;
+    let home = TempDir::new().unwrap();
+
+    let output = cli(&server, &home)
+        .args(["trainer-schema", "yolo"])
+        .output()
+        .expect("run");
+
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("error: Invalid parameters: no app named 'yolo'"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("InvalidParameters("), "{stderr}");
+    assert_eq!(
+        stderr.lines().filter(|l| l.starts_with("error:")).count(),
+        1
+    );
+}

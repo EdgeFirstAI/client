@@ -4576,22 +4576,11 @@ struct StartTrainingSessionArgs {
     monitor: bool,
 }
 
-/// Print launch issues and exit with status 2; other errors pass through.
-fn exit_on_issues<T>(result: Result<T, Error>) -> Result<T, Error> {
-    match result {
-        Err(Error::ParameterValidation(issues)) => {
-            eprintln!("{}", render_issues(&issues));
-            std::process::exit(2);
-        }
-        other => other,
-    }
-}
-
 async fn handle_start_training_session(
     client: &Client,
     args: StartTrainingSessionArgs,
 ) -> Result<(), Error> {
-    let params = exit_on_issues(parse_params(&args.params))?;
+    let params = parse_params(&args.params)?;
 
     let request = StartTrainingRequest {
         project_id: args.project_id.try_into()?,
@@ -4613,7 +4602,7 @@ async fn handle_start_training_session(
     };
 
     if args.dry_run {
-        let plan = exit_on_issues(client.preview_training_session(&request).await)?;
+        let plan = client.preview_training_session(&request).await?;
         println!(
             "{}",
             serde_json::to_string_pretty(&plan.request).map_err(Error::from)?
@@ -4628,7 +4617,7 @@ async fn handle_start_training_session(
         return Ok(());
     }
 
-    let session = exit_on_issues(client.start_training_session(request).await)?;
+    let session = client.start_training_session(request).await?;
     println!("Started training session {}", session);
 
     if args.monitor {
@@ -7295,15 +7284,7 @@ async fn handle_version_summary(client: &Client, dataset: String) -> Result<(), 
     Ok(())
 }
 
-#[tokio::main]
-async fn main() -> Result<(), Error> {
-    // Parse arguments first so verbosity and trace file can be configured
-    let args = Args::parse();
-
-    // Initialize tracing/logging after parsing args
-    // Keep the guard alive until program exit to ensure trace files are flushed
-    let _trace_guard = init_tracing(&args);
-
+async fn run(args: Args) -> Result<(), Error> {
     // Handle version command early - no authentication needed
     if args.cmd == Command::ServerVersion {
         let client = Client::new()?.with_token_path(args.token_path.as_deref())?;
@@ -7944,6 +7925,39 @@ async fn main() -> Result<(), Error> {
             .await
         }
     }
+}
+
+fn report(error: &Error) -> std::process::ExitCode {
+    match error {
+        Error::ParameterValidation(issues) => {
+            eprintln!("{}", render_issues(issues));
+            std::process::ExitCode::from(2)
+        }
+        other => {
+            eprintln!("error: {other}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn main() -> std::process::ExitCode {
+    let args = Args::parse();
+
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+
+    runtime.block_on(async move {
+        let _trace_guard = init_tracing(&args);
+        match run(args).await {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(error) => report(&error),
+        }
+    })
 }
 
 #[cfg(test)]
