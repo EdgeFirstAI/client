@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.23.0] - 2026-12-07
+
+**Rust API:** this release needs source changes in Rust code that calls `Client::restore_snapshot`, builds a `StartTrainingRequest` or `SchemaField` with a struct literal, or matches exhaustively on `SchemaFieldType`; see Changed. Constrain the dependency to `edgefirst-client = "~2.22"` until those call sites are migrated.
+
 ### Changed
 
 - `Client::start_training_session` (Python `Client.start_training_session`, CLI `start-training-session`) submits a Studio-managed launch as an app job, the route the web UI uses, so Studio's cloud runner schedules and runs the session. `trainer_type` names the registered app or its short name. `is_local` (CLI `--local`) selects a user-managed session, which Studio records without scheduling, for callers that run the training loop themselves and report progress and artifacts back.
@@ -22,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `restore-snapshot`, `Client::restore_snapshot` and Python `Client.restore_snapshot` and `Snapshot.restore` import an MCAP at the FPS recorded in it unless an FPS is given, no longer at 1 FPS. Pass `--fps 1`, `.with_fps(1)` or `fps=1` for 1 FPS. Studio servers before 4.7.2 import at 1 FPS when no FPS is given.
 - Python `Client.restore_snapshot` and `Snapshot.restore` keep their positional arguments, with `topics`, `autolabel` and `autodepth` now optional, and take every new option as a keyword-only argument. A malformed ID or an invalid combination of options raises `ValueError` before any request.
 - `restore-snapshot --topics`, `SnapshotRestoreOptions::topics` and Python `topics` take topic kinds (`camera_jpeg`, `camera_h264`, `radar_pcd`, `radar_cube`, `lidar_pcd`, `lidar_depth_map`, `lidar_reflect_map`, `pose`, `location`). An MCAP topic path or an empty entry is rejected before any request, as are an empty COCO label and an empty model artifact. An empty preferred topic, dataset name or dataset description is the same as not giving one.
+- CLI errors are printed to stderr as `error: <message>` with exit status 1, instead of Rust debug output. A launch that fails validation prints one line per problem and exits with status 2, and a command that has already printed its failure, such as a failed `--monitor`, exits with status 1 without the extra line.
 
 ### Added
 
@@ -47,6 +52,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A sample whose annotations fail to parse reports the annotation's own error instead of `data did not match any variant of untagged enum AnnotationsFormat`.
 - Downloading samples no longer fails with `data did not match any variant of untagged enum AnnotationsFormat` when a 3D box has a `null` extent. `Box3d` reads a null extent as 0.0.
 - `task <id>` and `task <id> --monitor` print the task's own message and error list, so a failed import shows its reason. For a failed task, `--monitor` prints them to stderr.
+- The CLI exits quietly when its output pipe closes, for example when piped into `head`.
+- A `--trace-file` trace is complete when `--monitor` reports a failed task or a login fails.
+
+### Security
+
+- serde_json 1.0.157 fixes [RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649) and [RUSTSEC-2026-0650](https://rustsec.org/advisories/RUSTSEC-2026-0650).
 
 ## [2.22.0] - 2026-11-30
 
