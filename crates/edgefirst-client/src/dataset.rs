@@ -1706,8 +1706,10 @@ fn parse_polygon_value(value: &serde_json::Value) -> Vec<Vec<(f32, f32)>> {
 /// returns for each annotation.
 ///
 /// Deserialization accepts any JSON value, at any nesting depth, except a
-/// number outside the `f64` range under `truncation` or `occlusion`, which
-/// fails the parse. A value that is not an object reads as empty, a
+/// scalar number outside the `f64` range where it is the `attributes` value
+/// itself or the value of `truncation` or `occlusion`, which fails the parse.
+/// Numbers nested in arrays or objects, and values of other keys, are ignored.
+/// A value that is not an object reads as empty, a
 /// `truncation` or `occlusion` that is not an integer in 0..=255 reads as
 /// `None`, and other keys are ignored. An annotation with no set fields has no
 /// `attributes` key when serialized.
@@ -2297,8 +2299,8 @@ impl Annotation {
     /// Independent of [`object_id`](Self::object_id).
     ///
     /// `None` when unset, or when the key read is absent, null, an empty
-    /// string or not a string. A number outside the `f64` range under the key
-    /// fails the parse. `None` is left out on serialization.
+    /// string or not a string. A scalar number outside the `f64` range as the
+    /// value fails the parse. `None` is left out on serialization.
     ///
     /// # Example
     ///
@@ -6717,6 +6719,28 @@ mod versioning_deser_tests {
                 r#"{"tracking_id": 1e400}"#,
             ] {
                 assert!(serde_json::from_str::<Annotation>(json).is_err(), "{json}");
+            }
+        }
+
+        #[test]
+        fn scalar_number_outside_the_f64_range_fails_where_it_is_the_value() {
+            for json in [r#"{"attributes": 1e400}"#, r#"{"attributes": -1e400}"#] {
+                assert!(serde_json::from_str::<Annotation>(json).is_err(), "{json}");
+            }
+            assert!(serde_json::from_str::<AnnotationAttributes>("1e400").is_err());
+            assert!(serde_json::from_str::<AnnotationAttributes>("-1e400").is_err());
+        }
+
+        #[test]
+        fn number_outside_the_f64_range_nested_in_a_container_is_ignored() {
+            for json in [
+                r#"{"attributes": {"truncation": [1e400]}}"#,
+                r#"{"attributes": {"x": [1e400], "y": {"a": 1e400}}}"#,
+                r#"{"attributes": {"x": 1e400}}"#,
+                r#"{"tracking_id": {"a": 1e400}}"#,
+                r#"{"attributes": {"x": 1e-400}}"#,
+            ] {
+                assert!(serde_json::from_str::<Annotation>(json).is_ok(), "{json}");
             }
         }
 
