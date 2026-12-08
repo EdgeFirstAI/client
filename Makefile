@@ -85,12 +85,12 @@ py-test:
 		venv/bin/python -m unittest \
 			test.test_coco_roundtrip test.test_visdrone test.test_storage test.test_parameter \
 			test.test_ids.TestIDConversions test.test_ids.TestBackgroundTaskID \
-			test.test_sample_metadata test.test_example_paths test.test_set_platform test.test_mask_offset test.test_coco_rle_pycocotools test.test_ade20k test.test_dataset_metadata test.test_annotation_flags test.test_trainer_apps; \
+			test.test_sample_metadata test.test_example_paths test.test_set_platform test.test_mask_offset test.test_coco_rle_pycocotools test.test_ade20k test.test_dataset_metadata test.test_annotation_flags test.test_trainer_apps test.test_restore_snapshot_wire; \
 	else \
 		python3 -m unittest \
 			test.test_coco_roundtrip test.test_visdrone test.test_storage test.test_parameter \
 			test.test_ids.TestIDConversions test.test_ids.TestBackgroundTaskID \
-			test.test_sample_metadata test.test_example_paths test.test_set_platform test.test_mask_offset test.test_coco_rle_pycocotools test.test_ade20k test.test_dataset_metadata test.test_annotation_flags test.test_trainer_apps; \
+			test.test_sample_metadata test.test_example_paths test.test_set_platform test.test_mask_offset test.test_coco_rle_pycocotools test.test_ade20k test.test_dataset_metadata test.test_annotation_flags test.test_trainer_apps test.test_restore_snapshot_wire; \
 	fi
 
 # Build all crates

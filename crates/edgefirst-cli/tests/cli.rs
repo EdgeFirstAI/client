@@ -134,6 +134,62 @@ fn get_project_id_by_name(name: &str) -> Result<Option<String>, Box<dyn std::err
         .next())
 }
 
+/// Finds an available snapshot whose description starts with `prefix`.
+fn get_available_snapshot(prefix: &str) -> Result<Option<String>, Box<dyn std::error::Error>> {
+    let output = String::from_utf8(edgefirst_cmd().arg("snapshots").ok()?.stdout)?;
+    Ok(output.lines().find_map(|line| {
+        let (id, description) = line.strip_prefix('[')?.split_once("] ")?;
+        (description.starts_with(prefix) && line.trim_end().ends_with("(available)"))
+            .then(|| id.to_string())
+    }))
+}
+
+/// Finds a training session by exact name in the project and returns its ID
+/// with its `.fp32.onnx` artifact, or `None` when either is missing.
+fn find_session_model(
+    project_id: &str,
+    session_name: &str,
+) -> Result<Option<(String, String)>, Box<dyn std::error::Error>> {
+    let experiments = String::from_utf8(
+        edgefirst_cmd()
+            .arg("experiments")
+            .arg(project_id)
+            .ok()?
+            .stdout,
+    )?;
+    let experiment_ids = experiments.lines().filter_map(|line| {
+        let (id, _) = line.trim_start().strip_prefix('[')?.split_once(']')?;
+        Some(id.trim().to_string())
+    });
+
+    for experiment_id in experiment_ids {
+        let sessions = String::from_utf8(
+            edgefirst_cmd()
+                .args(["training-sessions", &experiment_id, "--name", session_name])
+                .ok()?
+                .stdout,
+        )?;
+        // Output: "t-xxx (status) name" followed by "    - artifact" lines.
+        let mut session_id: Option<String> = None;
+        for line in sessions.lines() {
+            if let Some(artifact) = line.trim().strip_prefix("- ") {
+                if let Some(id) = &session_id
+                    && artifact.ends_with(".fp32.onnx")
+                {
+                    return Ok(Some((id.clone(), artifact.to_string())));
+                }
+            } else {
+                session_id = line
+                    .split_once(") ")
+                    .filter(|(_, name)| *name == session_name)
+                    .and_then(|(head, _)| head.split_whitespace().next())
+                    .map(str::to_string);
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// Get dataset and its first annotation set by dataset identifier
 ///
 /// The dataset parameter can be:
@@ -244,6 +300,47 @@ fn get_dataset_and_first_annotation_set(
         })
         .ok_or_else(|| format!("No annotation set found for dataset '{}'", dataset))?;
 
+    Ok((dataset_id, annotation_set_id))
+}
+
+/// Creates a dataset with an annotation set in the project, registers the
+/// dataset in `cleanup`, and returns the dataset and annotation set IDs.
+fn create_target_dataset(
+    project_id: &str,
+    name: &str,
+    description: &str,
+    cleanup: &mut Vec<DatasetCleanup>,
+) -> Result<(String, String), Box<dyn std::error::Error>> {
+    let output = String::from_utf8(
+        edgefirst_cmd()
+            .arg("create-dataset")
+            .arg(project_id)
+            .arg(name)
+            .arg("--description")
+            .arg(description)
+            .ok()?
+            .stdout,
+    )?;
+    let dataset_id = output
+        .lines()
+        .find_map(|line| line.strip_prefix("Created dataset with ID: "))
+        .map(|s| s.trim().to_string())
+        .ok_or("Failed to parse dataset ID from create-dataset output")?;
+    cleanup.push(DatasetCleanup(dataset_id.clone()));
+
+    let output = String::from_utf8(
+        edgefirst_cmd()
+            .arg("create-annotation-set")
+            .arg(&dataset_id)
+            .arg(name)
+            .ok()?
+            .stdout,
+    )?;
+    let annotation_set_id = output
+        .lines()
+        .find_map(|line| line.strip_prefix("Created annotation set with ID: "))
+        .map(|s| s.trim().to_string())
+        .ok_or("Failed to parse annotation set ID from create-annotation-set output")?;
     Ok((dataset_id, annotation_set_id))
 }
 
@@ -1005,6 +1102,168 @@ fn wait_for_snapshot_ready(
         std::thread::sleep(std::time::Duration::from_secs(1));
     }
     Ok(())
+}
+
+/// Starts a restore, registers its dataset in `cleanup` unless it is already
+/// there, waits for the task, and returns the dataset and annotation set IDs
+/// the restore used. `TEST_RESTORE_TIMEOUT` (seconds, default 1800) bounds the
+/// wait.
+fn restore_and_wait(
+    project_id: &str,
+    snapshot_id: &str,
+    extra_args: &[&str],
+    cleanup: &mut Vec<DatasetCleanup>,
+) -> Result<(String, String), Box<dyn std::error::Error>> {
+    let timeout = env::var("TEST_RESTORE_TIMEOUT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(1800);
+    let output = String::from_utf8(
+        edgefirst_cmd()
+            .arg("restore-snapshot")
+            .arg(project_id)
+            .arg(snapshot_id)
+            .args(extra_args)
+            .ok()?
+            .stdout,
+    )?;
+    println!("{output}");
+
+    let bracketed = |marker: &str| {
+        output.lines().find_map(|line| {
+            let rest = line.split(marker).nth(1)?;
+            rest.split(']').next().map(str::to_string)
+        })
+    };
+    let dataset_id =
+        bracketed("dataset: [").ok_or("Failed to parse dataset ID from restore-snapshot output")?;
+    if !cleanup.iter().any(|guard| guard.0 == dataset_id) {
+        cleanup.push(DatasetCleanup(dataset_id.clone()));
+    }
+    let annotation_set_id = bracketed("Annotation set: [")
+        .ok_or("Failed to parse annotation set ID from restore-snapshot output")?;
+    let task_id =
+        bracketed("Task: [").ok_or("Failed to parse task ID from restore-snapshot output")?;
+
+    let output = String::from_utf8(
+        edgefirst_cmd()
+            .arg("task")
+            .arg(&task_id)
+            .arg("--monitor")
+            .timeout(std::time::Duration::from_secs(timeout))
+            .ok()?
+            .stdout,
+    )?;
+    println!("{output}");
+    assert!(
+        output.contains("Task completed with status: complete"),
+        "restore task did not complete: {output}"
+    );
+    Ok((dataset_id, annotation_set_id))
+}
+
+/// What a restored dataset holds, read through the library API.
+#[derive(Default)]
+struct DatasetContents {
+    labels: BTreeSet<String>,
+    box2d_labels: BTreeSet<String>,
+    segmentation_labels: BTreeSet<String>,
+    box3d_count: usize,
+    image_samples: u64,
+    depth_samples: u64,
+    sensor_samples: u64,
+    located_samples: usize,
+}
+
+/// Reads the labels of a dataset, the annotations of one of its annotation
+/// sets, and its sample files.
+fn dataset_contents(
+    dataset_id: &str,
+    annotation_set_id: &str,
+) -> Result<DatasetContents, Box<dyn std::error::Error>> {
+    use edgefirst_client::{AnnotationSetID, AnnotationType, Client, DatasetID};
+
+    let client = Client::new()?.with_token_path(None)?;
+    let dataset_id = DatasetID::try_from(dataset_id)?;
+    let annotation_set_id = AnnotationSetID::try_from(annotation_set_id)?;
+
+    let rt = tokio::runtime::Runtime::new()?;
+    rt.block_on(async {
+        let mut contents = DatasetContents {
+            labels: client
+                .labels(dataset_id, None)
+                .await?
+                .iter()
+                .map(|label| label.name().to_string())
+                .collect(),
+            ..Default::default()
+        };
+
+        let annotated = client
+            .samples(
+                dataset_id,
+                Some(annotation_set_id),
+                &[
+                    AnnotationType::Box2d,
+                    AnnotationType::Box3d,
+                    AnnotationType::Polygon,
+                    AnnotationType::Mask,
+                ],
+                &[],
+                &[],
+                None,
+                None,
+            )
+            .await?;
+        for annotation in annotated.iter().flat_map(|sample| sample.annotations()) {
+            let label = annotation.label().cloned().unwrap_or_default();
+            if annotation.box2d().is_some() {
+                contents.box2d_labels.insert(label.clone());
+            }
+            if annotation.box3d().is_some() {
+                contents.box3d_count += 1;
+            }
+            if annotation.polygon().is_some() || annotation.mask().is_some() {
+                contents.segmentation_labels.insert(label);
+            }
+        }
+
+        // An empty type list makes the server return every sensor file; any other list replaces that default.
+        // The image is reported as image_url rather than as a file.
+        let images = client
+            .samples(dataset_id, None, &[], &[], &[], None, None)
+            .await?;
+        let has_file = |sample: &edgefirst_client::Sample, wanted: fn(&str) -> bool| {
+            sample.files().iter().any(|file| wanted(file.file_type()))
+        };
+        contents.image_samples = images
+            .iter()
+            .filter(|sample| sample.image_url().is_some_and(|url| !url.is_empty()))
+            .count() as u64;
+        contents.depth_samples = images
+            .iter()
+            .filter(|sample| has_file(sample, |name| name == "depth.png"))
+            .count() as u64;
+        contents.sensor_samples = images
+            .iter()
+            .filter(|sample| {
+                has_file(sample, |name| {
+                    name.starts_with("lidar.") || name.starts_with("radar.") || name == "cube"
+                })
+            })
+            .count() as u64;
+        contents.located_samples = images
+            .iter()
+            .filter(|sample| {
+                sample
+                    .location()
+                    .is_some_and(|loc| loc.gps.is_some() || loc.imu.is_some())
+            })
+            .count();
+
+        Ok::<_, edgefirst_client::Error>(contents)
+    })
+    .map_err(Into::into)
 }
 
 #[test]
@@ -4927,116 +5186,253 @@ fn test_create_snapshot_from_dataset() -> Result<(), Box<dyn std::error::Error>>
 #[test]
 #[file_serial]
 // SNAPSHOT-RESTORE-DISABLED
-//
-// Two independent reasons, both of which must clear before this runs: the
-// server-side restore rework below, and the 4GB+ MCAP fixture it needs.
-#[ignore = "Snapshot restore disabled: the app-based create/restore rework is \
-            still being wired into the Studio API server-side. Also requires MCAP \
-            test data (4GB+) via TEST_MCAP_SNAPSHOT_ID"]
+#[ignore = "Long-running snapshot restores on the Studio server; run with \
+            --run-ignored (studio.yml include_ignored)"]
 fn test_snapshot_restore_with_mcap_processing() -> Result<(), Box<dyn std::error::Error>> {
-    // This test requires an MCAP file to test autodepth and autolabel features.
-    // These features only work with MCAP snapshots, not image-based snapshots.
-    //
-    // Prerequisites:
-    // 1. Upload an MCAP file as a snapshot
-    // 2. Set TEST_MCAP_SNAPSHOT_ID environment variable to the snapshot ID
-    //
-    // The --autolabel and --autodepth flags:
-    // - --autolabel <labels>: Runs AGTG auto-annotation with specified labels
-    //   (requires MCAP)
-    // - --autodepth: Generates depth maps (requires Maivin/Raivin camera data in
-    //   MCAP)
+    // Restores the "unit-testing-verdin-imx8mp" MCAP snapshot and the
+    // "unit-testing-coffeecup-desk" dataset snapshot of the "Unit Testing"
+    // project, found by description, and checks the restored datasets. The
+    // custom-model case uses the .fp32.onnx artifact of the
+    // "MPKcsp19n-seg-coffeecups" training session. A missing fixture skips the
+    // test, or the custom-model case, with a warning.
 
-    let snapshot_id = env::var("TEST_MCAP_SNAPSHOT_ID")
-        .expect("TEST_MCAP_SNAPSHOT_ID must be set to run this test");
+    // 4GB+ MCAP fixture with person, truck, and car samples
+    const MCAP_SNAPSHOT_DEFAULT: &str = "unit-testing-verdin-imx8mp";
+    // 14MB Zip and Arrow fixture with coffee cup samples
+    const ZIP_ARROW_SNAPSHOT_DEFAULT: &str = "unit-testing-coffeecup-desk";
+    // Custom model training session on Coffee Cup for auto-annotation
+    const CUSTOM_TRAIN_SESSION: &str = "MPKcsp19n-seg-coffeecups";
 
-    let project_id =
-        get_project_id_by_name("Unit Testing")?.expect("Unit Testing project not found");
+    let skip = |reason: &str| {
+        println!(
+            "::warning title=Snapshot restore test skipped::\
+             test_snapshot_restore_with_mcap_processing: {reason}"
+        );
+    };
+    let Some(project_id) = get_project_id_by_name("Unit Testing")? else {
+        skip("the 'Unit Testing' project is not on this server");
+        return Ok(());
+    };
+    let (Some(mcap_snapshot_id), Some(zip_arrow_snapshot_id)) = (
+        get_available_snapshot(MCAP_SNAPSHOT_DEFAULT)?,
+        get_available_snapshot(ZIP_ARROW_SNAPSHOT_DEFAULT)?,
+    ) else {
+        skip(&format!(
+            "snapshot '{MCAP_SNAPSHOT_DEFAULT}' or '{ZIP_ARROW_SNAPSHOT_DEFAULT}' is not available"
+        ));
+        return Ok(());
+    };
 
     let mut datasets_to_cleanup = Vec::new();
 
-    // Test 1: Restore with autolabel
-    println!("=== STEP 1: Restore with autolabel ===");
-    let mut cmd = edgefirst_cmd();
-    cmd.arg("restore-snapshot")
-        .arg(&project_id)
-        .arg(&snapshot_id)
-        .arg("--autolabel")
-        .arg("car,person,deer");
-
-    let output = cmd.ok()?.stdout;
-    let output_str = String::from_utf8(output)?;
-    println!("Autolabel restore output:\n{}", output_str);
-
-    if let Some(dataset_id) = output_str.lines().find_map(|line| {
-        if line.contains("ds-")
-            && let Some(start) = line.find("[ds-")
-        {
-            let rest = &line[start + 1..];
-            rest.find(']').map(|end| rest[..end].to_string())
-        } else {
-            None
-        }
-    }) {
-        datasets_to_cleanup.push(DatasetCleanup(dataset_id.clone()));
-        println!("✓ Created dataset with autolabel: {}", dataset_id);
+    // Case 1: Restore into a new dataset with YOLOx COCO autolabel (person, car,
+    // truck) and depth generation, at 1 FPS.
+    // `edgefirst-client restore-snapshot <project_id> <snapshot-id> \
+    //                                    --dataset-name "Dataset Name" \
+    //                                    --dataset-description "Dataset Description" \
+    //                                    --autolabel person,car,truck --autodepth \
+    //                                    --fps 1`
+    println!("=== CASE 1: Restore with autolabel + autodepth ===");
+    let (dataset_id, restored_set) = restore_and_wait(
+        &project_id,
+        &mcap_snapshot_id,
+        &[
+            "--autolabel",
+            "person,car,truck",
+            "--autodepth",
+            "--dataset-name",
+            "restore-snapshot-test-1",
+            "--dataset-description",
+            "Autolabel with 'person', 'car', and 'truck' classes and autodepth",
+            "--fps",
+            "1",
+        ],
+        &mut datasets_to_cleanup,
+    )?;
+    let contents = dataset_contents(&dataset_id, &restored_set)?;
+    for label in ["person", "car", "truck"] {
+        assert!(
+            contents.labels.contains(label),
+            "case 1: dataset {dataset_id} is missing the autolabel class '{label}'; labels found: {:?}",
+            contents.labels
+        );
     }
+    assert!(
+        !contents.box2d_labels.is_empty(),
+        "case 1: dataset {dataset_id} has no 2D box annotations from autolabel"
+    );
+    assert!(
+        contents.box3d_count > 0,
+        "case 1: dataset {dataset_id} has no 3D box annotations from autolabel"
+    );
+    assert!(
+        !contents.segmentation_labels.is_empty(),
+        "case 1: dataset {dataset_id} has no segmentation masks from autolabel"
+    );
+    assert!(
+        contents.depth_samples > 0,
+        "case 1: dataset {dataset_id} has no samples with a .depth.png file after autodepth \
+         ({} samples have an image)",
+        contents.image_samples
+    );
+    println!("✓ Created dataset with autolabel: {}", dataset_id);
 
-    // Test 2: Restore with autodepth (requires Maivin/Raivin camera)
-    println!("\n=== STEP 2: Restore with autodepth ===");
-    let mut cmd = edgefirst_cmd();
-    cmd.arg("restore-snapshot")
-        .arg(&project_id)
-        .arg(&snapshot_id)
-        .arg("--autodepth");
+    // Case 2: Restore into an existing dataset with the MCAP detections, with
+    // /lidar/points as the preferred topic, at 1 FPS.
+    // `edgefirst-client create-dataset <project_id> "Dataset Name"`
+    // `edgefirst-client restore-snapshot <project_id> <snapshot-id> \
+    //                                    --dataset-id <existing_dataset_id> \
+    //                                    --annotation-set-id <annotation_set_id> \
+    //                                    --preferred-topic /lidar/points --fps 1`
+    println!("=== CASE 2: Restore into existing dataset with MCAP detections ===");
+    let (target, annotation_set_id) = create_target_dataset(
+        &project_id,
+        "restore-snapshot-test-2",
+        "Restore into an existing dataset with MCAP detections and preferred_topic set to /lidar/points",
+        &mut datasets_to_cleanup,
+    )?;
+    let (dataset_id, restored_set) = restore_and_wait(
+        &project_id,
+        &mcap_snapshot_id,
+        &[
+            "--dataset-id",
+            &target,
+            "--annotation-set-id",
+            &annotation_set_id,
+            "--preferred-topic",
+            "/lidar/points",
+            "--fps",
+            "1",
+        ],
+        &mut datasets_to_cleanup,
+    )?;
+    assert_eq!(
+        dataset_id, target,
+        "case 2: restore created dataset {dataset_id} instead of filling the requested {target}"
+    );
+    assert_eq!(
+        restored_set, annotation_set_id,
+        "case 2: restore used annotation set {restored_set}, not the requested {annotation_set_id}"
+    );
+    let contents = dataset_contents(&dataset_id, &restored_set)?;
+    assert!(
+        contents.box2d_labels.contains("person"),
+        "case 2: dataset {dataset_id} has no 2D boxes labelled 'person' from the MCAP detections; \
+         2D box labels found: {:?}",
+        contents.box2d_labels
+    );
+    println!(
+        "✓ Restored into existing dataset with MCAP detections: {}",
+        dataset_id
+    );
 
-    let output = cmd.ok()?.stdout;
-    let output_str = String::from_utf8(output)?;
-    println!("Autodepth restore output:\n{}", output_str);
+    // Case 3: Restore into a new dataset with only image topics, at 1 FPS.
+    // `edgefirst-client restore-snapshot <project_id> <snapshot_id> \
+    //                                    --dataset-name "Dataset Name" \
+    //                                    --dataset-description "Dataset Description" \
+    //                                    --topics camera_jpeg,camera_h264 \
+    //                                    --fps 1`
+    println!("=== CASE 3: Restore into a new dataset with only image topics ===");
+    let (dataset_id, restored_set) = restore_and_wait(
+        &project_id,
+        &mcap_snapshot_id,
+        &[
+            "--topics",
+            "camera_jpeg,camera_h264",
+            "--dataset-name",
+            "restore-snapshot-test-3",
+            "--dataset-description",
+            "Dataset with only image topics",
+            "--fps",
+            "1",
+        ],
+        &mut datasets_to_cleanup,
+    )?;
+    let contents = dataset_contents(&dataset_id, &restored_set)?;
+    assert!(
+        contents.image_samples > 0,
+        "case 3: dataset {dataset_id} has no samples with an image file"
+    );
+    assert_eq!(
+        contents.sensor_samples, 0,
+        "case 3: dataset {dataset_id} has {} samples with lidar or radar files despite --topics \
+         limiting the restore to image topics",
+        contents.sensor_samples
+    );
+    assert_eq!(
+        contents.located_samples, 0,
+        "case 3: dataset {dataset_id} has {} samples with GPS or IMU data despite --topics \
+         limiting the restore to image topics",
+        contents.located_samples
+    );
+    println!(
+        "✓ Restored into new dataset with only image topics: {}",
+        dataset_id
+    );
 
-    if let Some(dataset_id) = output_str.lines().find_map(|line| {
-        if line.contains("ds-")
-            && let Some(start) = line.find("[ds-")
-        {
-            let rest = &line[start + 1..];
-            rest.find(']').map(|end| rest[..end].to_string())
-        } else {
-            None
-        }
-    }) {
-        datasets_to_cleanup.push(DatasetCleanup(dataset_id.clone()));
-        println!("✓ Created dataset with autodepth: {}", dataset_id);
-    }
-
-    // Test 3: Restore with both autolabel and autodepth
-    println!("\n=== STEP 3: Restore with autolabel + autodepth ===");
-    let mut cmd = edgefirst_cmd();
-    cmd.arg("restore-snapshot")
-        .arg(&project_id)
-        .arg(&snapshot_id)
-        .arg("--autolabel")
-        .arg("car,person")
-        .arg("--autodepth");
-
-    let output = cmd.ok()?.stdout;
-    let output_str = String::from_utf8(output)?;
-    println!("Combined restore output:\n{}", output_str);
-
-    if let Some(dataset_id) = output_str.lines().find_map(|line| {
-        if line.contains("ds-")
-            && let Some(start) = line.find("[ds-")
-        {
-            let rest = &line[start + 1..];
-            rest.find(']').map(|end| rest[..end].to_string())
-        } else {
-            None
-        }
-    }) {
-        datasets_to_cleanup.push(DatasetCleanup(dataset_id.clone()));
+    // Case 4: Restore into an existing dataset with custom model detections
+    // trained on Coffee Cup, using the .fp32.onnx artifact of a training session.
+    // `edgefirst-client create-dataset <project_id> "Dataset Name"`
+    // `edgefirst-client training-sessions <experiment_id> --name MPKcsp19n-seg-coffeecups`
+    // `edgefirst-client restore-snapshot <project_id> <snapshot-id> \
+    //                                    --dataset-id <existing_dataset_id> \
+    //                                    --annotation-set-id <annotation_set_id> \
+    //                                    --model-session t-<id> \
+    //                                    --model-artifact <model>.fp32.onnx`
+    println!("=== CASE 4: Restore into an existing dataset with custom model detections ===");
+    if let Some((session_id, model_artifact)) =
+        find_session_model(&project_id, CUSTOM_TRAIN_SESSION)?
+    {
+        let (target, annotation_set_id) = create_target_dataset(
+            &project_id,
+            "restore-snapshot-test-4",
+            "Restore into an existing dataset with custom model detections trained on Coffee Cup",
+            &mut datasets_to_cleanup,
+        )?;
+        let (dataset_id, restored_set) = restore_and_wait(
+            &project_id,
+            &zip_arrow_snapshot_id,
+            &[
+                "--dataset-id",
+                &target,
+                "--annotation-set-id",
+                &annotation_set_id,
+                "--model-session",
+                &session_id,
+                "--model-artifact",
+                &model_artifact,
+            ],
+            &mut datasets_to_cleanup,
+        )?;
+        assert_eq!(
+            dataset_id, target,
+            "case 4: restore created dataset {dataset_id} instead of filling the requested {target}"
+        );
+        assert_eq!(
+            restored_set, annotation_set_id,
+            "case 4: restore used annotation set {restored_set}, not the requested {annotation_set_id}"
+        );
+        let contents = dataset_contents(&dataset_id, &restored_set)?;
+        assert!(
+            contents.box2d_labels.contains("coffeecup"),
+            "case 4: dataset {dataset_id} has no 2D boxes labelled 'coffeecup' from the custom model; \
+             2D box labels found: {:?}",
+            contents.box2d_labels
+        );
+        assert!(
+            contents.segmentation_labels.contains("coffeecup"),
+            "case 4: dataset {dataset_id} has no masks labelled 'coffeecup' from the custom model; \
+             mask labels found: {:?}",
+            contents.segmentation_labels
+        );
         println!(
-            "✓ Created dataset with autolabel + autodepth: {}",
+            "✓ Restored into existing dataset with custom Coffee Cup model detections: {}",
             dataset_id
         );
+    } else {
+        skip(&format!(
+            "case 4: training session '{CUSTOM_TRAIN_SESSION}' with a .fp32.onnx artifact not found"
+        ));
     }
 
     // Cleanup

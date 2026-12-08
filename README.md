@@ -231,14 +231,20 @@ edgefirst-client create-snapshot <DATASET_ID> ./sensor_data/
 # Download snapshot
 edgefirst-client download-snapshot <SNAPSHOT_ID> ./snapshot_backup/
 
-# Restore snapshot to new dataset
-edgefirst-client restore-snapshot <SNAPSHOT_ID>
+# Restore snapshot to a new dataset
+edgefirst-client restore-snapshot <PROJECT_ID> <SNAPSHOT_ID>
 
-# Restore with automatic annotation (AGTG)
-edgefirst-client restore-snapshot <SNAPSHOT_ID> --autolabel
+# Restore with automatic annotation (AGTG) for COCO labels
+edgefirst-client restore-snapshot <PROJECT_ID> <SNAPSHOT_ID> --autolabel person,car
 
 # Restore with AGTG and depth map generation
-edgefirst-client restore-snapshot <SNAPSHOT_ID> --autolabel --autodepth
+edgefirst-client restore-snapshot <PROJECT_ID> <SNAPSHOT_ID> --autolabel person,car --autodepth
+
+# Restore into an existing dataset and annotation set
+edgefirst-client restore-snapshot <PROJECT_ID> <SNAPSHOT_ID> --dataset-id <DATASET_ID> --annotation-set-id <ANNOTATION_SET_ID>
+
+# Restore with a trained model as the annotator
+edgefirst-client restore-snapshot <PROJECT_ID> <SNAPSHOT_ID> --model-session <TRAINING_SESSION_ID> --model-artifact model.fp32.onnx
 
 # Delete snapshot
 edgefirst-client delete-snapshot <SNAPSHOT_ID>

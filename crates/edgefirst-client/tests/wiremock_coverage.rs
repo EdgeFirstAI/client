@@ -34,8 +34,9 @@
 use base64::Engine as _;
 use edgefirst_client::{
     Annotation, AnnotationSetID, Client, DatasetID, Error, ExperimentID, FileType, GpsData,
-    ImuData, Location, Parameter, ProjectID, RecycleBinItemID, Sample, SampleDimensionUpdate,
-    SampleFile, SampleID, SampleSelection, SplitScope, SplitTarget, TaskID, TrainingSessionID,
+    ImuData, Location, Parameter, ProjectID, RecycleBinItemID, RestoreAnnotations,
+    RestoreDestination, Sample, SampleDimensionUpdate, SampleFile, SampleID, SampleSelection,
+    SnapshotID, SnapshotRestoreOptions, SplitScope, SplitTarget, TaskID, TrainingSessionID,
     ValidationSessionID,
 };
 use serde_json::json;
@@ -118,6 +119,36 @@ async fn mock_task_info(server: &MockServer, id: u64) -> edgefirst_client::TaskI
         .task_info(TaskID::from(id))
         .await
         .expect("task_info via mock")
+}
+
+#[tokio::test]
+async fn task_info_exposes_failure_message_and_errors() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api"))
+        .and(rpc_method_body("task.get"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(rpc_result(json!({
+            "id": 0x42,
+            "type": "importer",
+            "status": "error",
+            "message": "Failed to import dataset",
+            "error_messages": ["first error", "second error"],
+        }))))
+        .mount(&server)
+        .await;
+
+    let task = client_for(&server.uri())
+        .task_info(TaskID::from(0x42u64))
+        .await
+        .expect("task_info");
+    assert_eq!(task.message(), Some("Failed to import dataset"));
+    assert_eq!(task.error_messages(), ["first error", "second error"]);
+
+    // The fields are optional and null-able on the wire.
+    let server = MockServer::start().await;
+    let task = mock_task_info(&server, 0x43).await;
+    assert!(task.message().is_none());
+    assert!(task.error_messages().is_empty());
 }
 
 async fn mock_validation_session(
@@ -5558,4 +5589,335 @@ async fn set_samples_group_reports_unsupported_server() {
             if m == "samples.set_group is not supported by this Studio server; it needs updating"),
         "{err:?}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// snapshots.restore
+// ---------------------------------------------------------------------------
+
+fn restore_result(task_id: Option<u64>) -> serde_json::Value {
+    let mut result = json!({
+        "id": 0x10,
+        "description": "mcap",
+        "dataset_name": "restored",
+        "dataset_id": 0x20,
+        "annotation_set_id": 0x30,
+    });
+    if let Some(task_id) = task_id {
+        result["task_id"] = json!(task_id);
+    }
+    rpc_result(result)
+}
+
+async fn mock_restore(server: &MockServer, expected: u64) {
+    Mock::given(method("POST"))
+        .and(path("/api"))
+        .and(rpc_method_body("snapshots.restore"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(restore_result(Some(0x99))))
+        .expect(expected)
+        .mount(server)
+        .await;
+}
+
+async fn mock_annotation_sets(server: &MockServer, dataset_id: u64, set_ids: &[u64]) {
+    let sets: Vec<_> = set_ids
+        .iter()
+        .map(|id| json!({"id": id, "dataset_id": dataset_id, "name": "annotations", "description": ""}))
+        .collect();
+    Mock::given(method("POST"))
+        .and(path("/api"))
+        .and(body_partial_json(json!({
+            "method": "annset.list",
+            "params": { "dataset_id": dataset_id }
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(rpc_result(json!(sets))))
+        .expect(1)
+        .mount(server)
+        .await;
+}
+
+async fn restore_params(server: &MockServer) -> serde_json::Map<String, serde_json::Value> {
+    let requests = server.received_requests().await.unwrap();
+    let restores: Vec<serde_json::Value> = requests
+        .iter()
+        .map(|r| serde_json::from_slice::<serde_json::Value>(&r.body).unwrap())
+        .filter(|b| b["method"] == "snapshots.restore")
+        .collect();
+    assert_eq!(restores.len(), 1, "one snapshots.restore request");
+    restores[0]["params"].as_object().unwrap().clone()
+}
+
+async fn restore_with(
+    client: &Client,
+    options: &SnapshotRestoreOptions,
+) -> Result<edgefirst_client::SnapshotRestoreResult, Error> {
+    client
+        .restore_snapshot(ProjectID::from(1u64), SnapshotID::from(0x10u64), options)
+        .await
+}
+
+#[tokio::test]
+async fn restore_snapshot_default_options_send_only_the_ids() {
+    let server = MockServer::start().await;
+    mock_restore(&server, 1).await;
+    let client = client_for(&server.uri());
+
+    let result = restore_with(&client, &SnapshotRestoreOptions::default())
+        .await
+        .expect("snapshots.restore");
+    assert_eq!(result.dataset_id, DatasetID::from(0x20u64));
+    assert_eq!(result.annotation_set_id, AnnotationSetID::from(0x30u64));
+    assert_eq!(result.task_id, Some(TaskID::from(0x99u64)));
+
+    let params = restore_params(&server).await;
+    assert_eq!(
+        serde_json::Value::Object(params),
+        json!({ "project_id": 1, "snapshot_id": 0x10, "depth_gen": false })
+    );
+}
+
+#[tokio::test]
+async fn restore_snapshot_sends_existing_destination_and_import_options() {
+    let server = MockServer::start().await;
+    mock_annotation_sets(&server, 0x20, &[0x31, 0x30]).await;
+    mock_restore(&server, 1).await;
+    let client = client_for(&server.uri());
+
+    let options = SnapshotRestoreOptions::new()
+        .with_destination(RestoreDestination::ExistingDataset {
+            dataset_id: DatasetID::from(0x20u64),
+            annotation_set_id: Some(AnnotationSetID::from(0x30u64)),
+        })
+        .with_topics(["camera_jpeg", "lidar_pcd"])
+        .with_preferred_topic("/lidar/points")
+        .with_fps(2)
+        .with_annotations(RestoreAnnotations::Coco(vec![
+            "person".into(),
+            "car".into(),
+        ]))
+        .with_autodepth(true);
+    restore_with(&client, &options)
+        .await
+        .expect("snapshots.restore");
+
+    let params = restore_params(&server).await;
+    assert_eq!(
+        serde_json::Value::Object(params),
+        json!({
+            "project_id": 1,
+            "snapshot_id": 0x10,
+            "dataset_id": 0x20,
+            "annotation_set_id": 0x30,
+            "enabled_topics": ["camera_jpeg", "lidar_pcd"],
+            "preferred_topic": "/lidar/points",
+            "fps": 2,
+            "label_names": ["person", "car"],
+            "agtg_pipeline": true,
+            "depth_gen": true
+        })
+    );
+}
+
+#[tokio::test]
+async fn restore_snapshot_into_existing_dataset_without_annotation_set() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api"))
+        .and(rpc_method_body("annset.list"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(rpc_result(json!([]))))
+        .expect(0)
+        .mount(&server)
+        .await;
+    mock_restore(&server, 1).await;
+    let client = client_for(&server.uri());
+
+    let options =
+        SnapshotRestoreOptions::new().with_destination(RestoreDestination::ExistingDataset {
+            dataset_id: DatasetID::from(0x20u64),
+            annotation_set_id: None,
+        });
+    restore_with(&client, &options)
+        .await
+        .expect("snapshots.restore");
+
+    let params = restore_params(&server).await;
+    assert_eq!(params["dataset_id"], json!(0x20));
+    assert!(!params.contains_key("annotation_set_id"));
+    assert!(!params.contains_key("dataset_name"));
+}
+
+#[tokio::test]
+async fn restore_snapshot_sends_new_dataset_name_and_description() {
+    let server = MockServer::start().await;
+    mock_restore(&server, 1).await;
+    let client = client_for(&server.uri());
+
+    let options = SnapshotRestoreOptions::new().with_destination(RestoreDestination::NewDataset {
+        name: Some("Highway".into()),
+        description: Some("Collected on the highway".into()),
+    });
+    restore_with(&client, &options)
+        .await
+        .expect("snapshots.restore");
+
+    let params = restore_params(&server).await;
+    assert_eq!(params["dataset_name"], json!("Highway"));
+    assert_eq!(
+        params["dataset_description"],
+        json!("Collected on the highway")
+    );
+    assert!(!params.contains_key("dataset_id"));
+    assert!(!params.contains_key("annotation_set_id"));
+}
+
+#[tokio::test]
+async fn restore_snapshot_model_sends_session_and_artifact_without_agtg_pipeline() {
+    let server = MockServer::start().await;
+    mock_restore(&server, 1).await;
+    let client = client_for(&server.uri());
+
+    let options = SnapshotRestoreOptions::new().with_annotations(RestoreAnnotations::Model {
+        session: TrainingSessionID::from(0x40u64),
+        artifact: "model.fp32.onnx".into(),
+    });
+    restore_with(&client, &options)
+        .await
+        .expect("snapshots.restore");
+
+    let params = restore_params(&server).await;
+    assert_eq!(params["train_session_id"], json!(0x40));
+    assert_eq!(params["artifact"], json!("model.fp32.onnx"));
+    assert!(!params.contains_key("agtg_pipeline"));
+    assert!(!params.contains_key("label_names"));
+}
+
+#[tokio::test]
+async fn restore_snapshot_fps_zero_imports_at_the_recorded_rate() {
+    let server = MockServer::start().await;
+    mock_restore(&server, 1).await;
+    let client = client_for(&server.uri());
+
+    restore_with(&client, &SnapshotRestoreOptions::new().with_fps(0))
+        .await
+        .expect("snapshots.restore");
+
+    let params = restore_params(&server).await;
+    assert!(!params.contains_key("fps"));
+}
+
+#[tokio::test]
+async fn restore_snapshot_treats_empty_name_description_and_preferred_topic_as_unset() {
+    let server = MockServer::start().await;
+    mock_restore(&server, 1).await;
+    let client = client_for(&server.uri());
+
+    let options = SnapshotRestoreOptions::new()
+        .with_destination(RestoreDestination::NewDataset {
+            name: Some(String::new()),
+            description: Some(String::new()),
+        })
+        .with_preferred_topic("");
+    restore_with(&client, &options)
+        .await
+        .expect("snapshots.restore");
+
+    let params = restore_params(&server).await;
+    assert_eq!(
+        serde_json::Value::Object(params),
+        json!({ "project_id": 1, "snapshot_id": 0x10, "depth_gen": false })
+    );
+}
+
+#[tokio::test]
+async fn restore_snapshot_rejects_invalid_options_before_any_request() {
+    let cases: Vec<(&str, SnapshotRestoreOptions)> = vec![
+        (
+            "empty COCO label list",
+            SnapshotRestoreOptions::new().with_annotations(RestoreAnnotations::Coco(vec![])),
+        ),
+        (
+            "empty COCO label",
+            SnapshotRestoreOptions::new().with_annotations(RestoreAnnotations::Coco(vec![
+                "person".into(),
+                String::new(),
+            ])),
+        ),
+        (
+            "empty model artifact",
+            SnapshotRestoreOptions::new().with_annotations(RestoreAnnotations::Model {
+                session: TrainingSessionID::from(0x40u64),
+                artifact: String::new(),
+            }),
+        ),
+        (
+            "empty topic kind",
+            SnapshotRestoreOptions::new().with_topics(["camera_jpeg", ""]),
+        ),
+        (
+            "topic path instead of kind",
+            SnapshotRestoreOptions::new().with_topics(["/camera/h264"]),
+        ),
+    ];
+
+    for (case, options) in cases {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(restore_result(None)))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let client = client_for(&server.uri());
+        let err = restore_with(&client, &options).await.expect_err(case);
+        assert!(
+            matches!(err, Error::InvalidParameters(_)),
+            "{case}: {err:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn restore_snapshot_rejects_annotation_set_of_another_dataset() {
+    let server = MockServer::start().await;
+    mock_annotation_sets(&server, 0x20, &[0x31]).await;
+    mock_restore(&server, 0).await;
+    let client = client_for(&server.uri());
+
+    let options =
+        SnapshotRestoreOptions::new().with_destination(RestoreDestination::ExistingDataset {
+            dataset_id: DatasetID::from(0x20u64),
+            annotation_set_id: Some(AnnotationSetID::from(0x30u64)),
+        });
+    let err = restore_with(&client, &options).await.unwrap_err();
+    assert!(
+        matches!(&err, Error::InvalidParameters(m) if m.contains("as-30") && m.contains("ds-20")),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn restore_snapshot_maps_server_errors() {
+    for (code, message) in [(403, "no access"), (101, "Can not find snapshot: no rows")] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api"))
+            .and(rpc_method_body("snapshots.restore"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(rpc_error(code, message)))
+            .mount(&server)
+            .await;
+        let client = client_for(&server.uri());
+        let err = restore_with(&client, &SnapshotRestoreOptions::default())
+            .await
+            .expect_err("server error");
+        match code {
+            403 => assert!(
+                matches!(&err, Error::PermissionDenied(m) if m == "snapshots.restore"),
+                "{err:?}"
+            ),
+            _ => assert!(
+                matches!(&err, Error::RpcError(101, m) if m == message),
+                "{err:?}"
+            ),
+        }
+    }
 }

@@ -9,10 +9,10 @@ Tests cover:
 - Snapshot deletion
 - Error handling and edge cases
 
-Snapshot restore is deliberately NOT covered here. It is disabled across the
-suite while the server team wires the new app-based snapshot create and restore
-into the Studio API; the Rust equivalents are marked SNAPSHOT-RESTORE-DISABLED.
-This module previously advertised restore coverage it did not have.
+Snapshot restore is deliberately NOT covered here. Restore tests are opt-in:
+test_snapshot_restore.py runs only with TEST_SNAPSHOT_RESTORE=1, and the Rust
+equivalents are ignored and marked SNAPSHOT-RESTORE-DISABLED, so they run only
+with --run-ignored (studio.yml's include_ignored input sets both).
 """
 
 import os

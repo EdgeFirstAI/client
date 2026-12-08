@@ -1449,6 +1449,14 @@ pub trait TypeName {
     fn type_name() -> String;
 }
 
+/// Reads an extent, treating a JSON `null` as 0.0.
+fn extent_or_zero<'de, D>(deserializer: D) -> Result<f32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<f32>::deserialize(deserializer)?.unwrap_or(0.0))
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Box3d {
     x: f32,
@@ -1457,15 +1465,27 @@ pub struct Box3d {
     /// Extent along the sensor frame x-axis. Written as `dx` and read from
     /// either `dx` or `w`: Studio stores an extent as `dx`/`dy`/`dz` and its
     /// `samples.list` reply names the same value `w`/`h`/`l`.
-    #[serde(rename(serialize = "dx"), alias = "dx")]
+    #[serde(
+        rename(serialize = "dx"),
+        alias = "dx",
+        deserialize_with = "extent_or_zero"
+    )]
     w: f32,
     /// Extent along the sensor frame y-axis. Written as `dy`, read from
     /// either `dy` or `h`.
-    #[serde(rename(serialize = "dy"), alias = "dy")]
+    #[serde(
+        rename(serialize = "dy"),
+        alias = "dy",
+        deserialize_with = "extent_or_zero"
+    )]
     h: f32,
     /// Extent along the sensor frame z-axis. Written as `dz`, read from
     /// either `dz` or `l`.
-    #[serde(rename(serialize = "dz"), alias = "dz")]
+    #[serde(
+        rename(serialize = "dz"),
+        alias = "dz",
+        deserialize_with = "extent_or_zero"
+    )]
     l: f32,
 }
 
@@ -4576,6 +4596,13 @@ mod tests {
         assert_eq!(at_f32(box3d, "dz"), 0.75);
         // The 2D box keeps w/h: only the 3D extents changed spelling.
         assert!(box3d.get("w").is_none(), "3D box must not be written as w");
+    }
+
+    #[test]
+    fn test_box3d_reads_null_extent_as_zero() {
+        let json = r#"{"x":1.0,"y":2.0,"z":3.0,"w":0.5,"h":0.25,"l":null}"#;
+        let parsed: Box3d = serde_json::from_str(json).unwrap();
+        assert_eq!(parsed, Box3d::new(1.0, 2.0, 3.0, 0.5, 0.25, 0.0));
     }
 
     #[test]
