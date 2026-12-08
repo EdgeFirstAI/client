@@ -808,13 +808,14 @@ enum Command {
         #[clap(long, requires = "dataset_id")]
         annotation_set_id: Option<String>,
 
-        /// Name for a new dataset (default: the snapshot file name); cannot be
-        /// combined with --dataset-id
-        #[clap(long, conflicts_with = "dataset_id")]
+        /// Name for a new dataset (default: the snapshot file name); empty means
+        /// unset; cannot be combined with --dataset-id
+        #[clap(long)]
         dataset_name: Option<String>,
 
-        /// Description for a new dataset; cannot be combined with --dataset-id
-        #[clap(long, conflicts_with = "dataset_id")]
+        /// Description for a new dataset; empty means unset; cannot be
+        /// combined with --dataset-id
+        #[clap(long)]
         dataset_description: Option<String>,
 
         /// Monitor the restore task progress until completion
@@ -5502,14 +5503,24 @@ struct RestoreSnapshotParams {
 fn restore_options(params: &RestoreSnapshotParams) -> Result<SnapshotRestoreOptions, Error> {
     let non_empty = |value: &Option<String>| value.clone().filter(|v| !v.is_empty());
     let destination = match params.dataset_id.as_deref() {
-        Some(dataset_id) => RestoreDestination::ExistingDataset {
-            dataset_id: DatasetID::try_from(dataset_id)?,
-            annotation_set_id: params
-                .annotation_set_id
-                .as_deref()
-                .map(AnnotationSetID::try_from)
-                .transpose()?,
-        },
+        Some(dataset_id) => {
+            if non_empty(&params.dataset_name).is_some()
+                || non_empty(&params.dataset_description).is_some()
+            {
+                return Err(Error::InvalidParameters(
+                    "--dataset-name and --dataset-description cannot be combined with --dataset-id"
+                        .to_owned(),
+                ));
+            }
+            RestoreDestination::ExistingDataset {
+                dataset_id: DatasetID::try_from(dataset_id)?,
+                annotation_set_id: params
+                    .annotation_set_id
+                    .as_deref()
+                    .map(AnnotationSetID::try_from)
+                    .transpose()?,
+            }
+        }
         None => RestoreDestination::NewDataset {
             name: non_empty(&params.dataset_name),
             description: non_empty(&params.dataset_description),
@@ -10160,12 +10171,13 @@ mod tests {
                 "--dataset-description",
                 "d"
             ]));
-            assert!(!accepts(&["--dataset-id", "ds-1", "--dataset-name", "n"]));
-            assert!(!accepts(&[
+            assert!(accepts(&[
                 "--dataset-id",
                 "ds-1",
+                "--dataset-name",
+                "",
                 "--dataset-description",
-                "d"
+                ""
             ]));
 
             assert!(!accepts(&["--model-session", "t-1"]));
@@ -10269,6 +10281,31 @@ mod tests {
                     artifact: "m.onnx".into(),
                 }
             );
+        }
+
+        #[test]
+        fn restore_snapshot_dataset_id_rejects_a_name_or_description() {
+            let mut params = restore_params();
+            params.dataset_id = Some("ds-20".into());
+            params.dataset_name = Some(String::new());
+            params.dataset_description = Some(String::new());
+            assert_eq!(
+                restore_options(&params).unwrap().destination,
+                RestoreDestination::ExistingDataset {
+                    dataset_id: DatasetID::from(0x20u64),
+                    annotation_set_id: None,
+                }
+            );
+
+            for (name, description) in [(Some("n"), None), (None, Some("d"))] {
+                params.dataset_name = name.map(str::to_owned);
+                params.dataset_description = description.map(str::to_owned);
+                let err = restore_options(&params).unwrap_err();
+                assert!(
+                    matches!(&err, Error::InvalidParameters(m) if m.contains("--dataset-id")),
+                    "{err:?}"
+                );
+            }
         }
 
         fn restore_params() -> RestoreSnapshotParams {
