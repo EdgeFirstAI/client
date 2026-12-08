@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `trainer-schemas` lists the trainer apps from Studio's app list, one per line as `name: title (version)`, and `trainer-schema` prints one line per parameter with its dotted path, type and constraints.
 - `StartTrainingRequest` has a new `weights_artifact` field; struct literals must set it.
 - `SchemaField` has new public fields `show_on_false` and `extra`, and `SchemaFieldType` has new variants (`Experiment`, `Weights`, `Snapshot`, `Env`, `Selection`, `Artifacts`); struct literals and exhaustive matches must be updated.
-- `upload-dataset` warns that Studio does not store the `truncation`, `occlusion` and `tracking_id` columns from an upload and that servers holding them return them through `samples.list`, in place of warning that Studio does not store `truncation` and `occlusion`. `category_frequency` is reported in its own warning as not stored by Studio.
+- `upload-dataset` warns once for the `truncation`, `occlusion` and `tracking_id` columns (not stored from uploads; returned by `samples.list` on servers that hold them) and separately for `category_frequency` (not stored).
 
 ### Added
 
@@ -26,7 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `StartTrainingRequest::weights_artifact` (Python `weights_artifact`, CLI `--weights-artifact`) selects the artifact of `weights_session` to start from.
 - `training-session --monitor` follows a running session's progress with a progress bar until it finishes, exiting non-zero if it fails. This is the same display `start-training-session --monitor` shows, so a detached launch can be attached to later.
 - `training-session` reports the status of the session's task and the progress, status and latest message of each of its stages.
-- `Annotation::tracking_id` and `Annotation::set_tracking_id` (Python `Annotation.tracking_id`) carry a track identifier, read from and sent as a top-level `tracking_id` key on each annotation. It is independent of `object_id`, which is unchanged. An empty, absent or non-string `tracking_id` reads as `None`, and `set_tracking_id` stores an empty string as `None`, so responses from Studio servers that do not return it parse as before.
+- `Annotation::tracking_id` and `Annotation::set_tracking_id` (Python `Annotation.tracking_id`) carry a track identifier, read from and sent as a top-level `tracking_id` key on each annotation. It is independent of `object_id`, which is unchanged. An empty, absent or non-string `tracking_id` reads as `None`, and `set_tracking_id` stores an empty string as `None`.
 - Optional `tracking_id` dataset column (`String`). `samples_dataframe` (Python `Client.samples_dataframe`) writes it when at least one annotation has a tracking id, and `upload-dataset` reads it when present. `visdrone-to-arrow` still writes VID target ids to `object_id` only.
 
 ### Deprecated

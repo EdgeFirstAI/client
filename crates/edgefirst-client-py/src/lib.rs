@@ -7434,7 +7434,10 @@ impl Client {
     ///     server in paginated batches. Progress unit is samples fetched.
     ///
     /// Returns:
-    ///     Polars DataFrame with 13 columns (2025.10 schema)
+    ///     Polars DataFrame with columns name, frame, object_id, tracking_id
+    ///     (optional), label, label_index, group, mask, box2d, box3d, size,
+    ///     location, pose, degradation, plus the other optional columns
+    ///     described in DATASET_FORMAT.md.
     ///
     /// Example:
     ///     >>> df = client.samples_dataframe(

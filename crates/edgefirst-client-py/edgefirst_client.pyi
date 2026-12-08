@@ -2849,7 +2849,9 @@ class Annotation:
 
         Returns:
             Optional[str]: The track identifier (wire key ``tracking_id``),
-            or None when unset or when the server returns it null or empty.
+            or None when unset, or when the server returns it absent, null,
+            empty or not a string. Assign a ``str`` or ``None``; any other
+            type raises ``TypeError``.
 
         Examples:
             >>> ann = Annotation()
@@ -7326,10 +7328,12 @@ class Client:
         """
         Get samples as a DataFrame with complete 2025.10 schema.
 
-        This method returns a DataFrame with 13 columns following the
-        EdgeFirst Dataset Format 2025.10 specification, including optional
-        metadata columns (size, location, pose, degradation) that may be
-        populated from sample sensor data.
+        This method returns a DataFrame following the EdgeFirst Dataset
+        Format 2025.10 specification, including optional metadata columns
+        (size, location, pose, degradation) that may be populated from sample
+        sensor data. Optional columns (for example ``tracking_id``,
+        ``timestamp``, score and flag columns) are present only when at least
+        one annotation or sample carries a value.
 
         Args:
             dataset_id (Union[DatasetID, int, str]): ID of the dataset.
@@ -7352,9 +7356,11 @@ class Client:
             Progress unit is samples fetched.
 
         Returns:
-            DataFrame: A Polars DataFrame with 13 columns (name, frame,
-                      object_id, label, label_index, group, mask, box2d,
-                      box3d, size, location, pose, degradation).
+            DataFrame: A Polars DataFrame with columns name, frame,
+                      object_id, tracking_id (optional), label, label_index,
+                      group, mask, box2d, box3d, size, location, pose,
+                      degradation, plus the other optional columns described
+                      in DATASET_FORMAT.md.
 
         See also:
             CLI ``download-annotations`` exports Arrow for ``polars.read_ipc``.
