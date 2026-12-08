@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright © 2025 Au-Zone Technologies. All Rights Reserved.
 
-use clap::{ArgGroup, Parser, Subcommand};
+use clap::{ArgGroup, Parser, Subcommand, builder::NonEmptyStringValueParser};
 use edgefirst_client::{
     AnnotationSetID, AnnotationType, AppParameter, Client, Dataset, DatasetID, Error, FileType,
     GroupSummary, Parameter, ParameterCondition, ParameterIssue, Progress, RestoreAnnotations,
@@ -756,52 +756,72 @@ enum Command {
         /// Snapshot ID to restore
         snapshot_id: String,
 
-        /// MCAP topics to include (comma-separated, empty = all)
-        #[clap(long, value_delimiter = ',')]
+        /// Topic kinds to import (comma-separated; default: all): camera_jpeg,
+        /// camera_h264, radar_pcd, radar_cube, lidar_pcd, lidar_depth_map,
+        /// lidar_reflect_map, pose, location
+        #[clap(long, value_delimiter = ',', value_parser = NonEmptyStringValueParser::new())]
         topics: Vec<String>,
 
-        /// Main MCAP topic that drives the output, one sample per message
-        /// (default: H.264, then JPEG, then the busiest topic)
-        #[clap(long)]
+        /// MCAP topic path that drives the output, one sample per kept message,
+        /// for example /camera/h264 (default: the H.264 topic, then the JPEG
+        /// topic, then the topic with the most messages)
+        #[clap(long, value_parser = NonEmptyStringValueParser::new())]
         preferred_topic: Option<String>,
 
-        /// MCAP FPS to import (default: the FPS recorded in the MCAP)
+        /// Frames per second to import (default: the FPS recorded in the MCAP;
+        /// 0 also selects it; Studio servers before 4.7.2 import at 1 FPS
+        /// unless an FPS above 0 is given)
         #[clap(long)]
         fps: Option<u64>,
 
-        /// COCO labels to auto-annotate (comma-separated); omit to import MCAP
-        /// detections, if any
-        #[clap(long, value_delimiter = ',')]
+        /// COCO class labels to auto-annotate (comma-separated); omit to import
+        /// the annotations stored in the snapshot
+        #[clap(long, value_delimiter = ',', value_parser = NonEmptyStringValueParser::new())]
         autolabel: Vec<String>,
 
-        /// Training session whose model auto-annotates the import (requires
-        /// --model-artifact)
+        /// Training session (t-xxx) whose model auto-annotates the import;
+        /// requires --model-artifact, cannot be combined with --autolabel
         #[clap(long, requires = "model_artifact", conflicts_with = "autolabel")]
-        train_session_id: Option<String>,
+        model_session: Option<String>,
 
-        /// ONNX artifact of --train-session-id to deploy
-        #[clap(long, requires = "train_session_id")]
+        /// ONNX artifact of --model-session to annotate with (see
+        /// training-session --artifacts); requires --model-session
+        #[clap(
+            long,
+            requires = "model_session",
+            conflicts_with = "autolabel",
+            value_parser = NonEmptyStringValueParser::new()
+        )]
         model_artifact: Option<String>,
 
         /// Generate depthmaps (Maivin/Raivin cameras only)
         #[clap(long)]
         autodepth: bool,
 
-        /// Existing destination dataset ID to import into
+        /// Existing dataset (ds-xxx) to import into (default: a new dataset)
         #[clap(long)]
         dataset_id: Option<String>,
 
-        /// Existing annotation set of --dataset-id to import into (default: a
-        /// new annotation set is created)
+        /// Annotation set (as-xxx) of --dataset-id to import into (default: a
+        /// new annotation set)
         #[clap(long, requires = "dataset_id")]
         annotation_set_id: Option<String>,
 
-        /// Custom name for a new dataset
-        #[clap(long)]
+        /// Name for a new dataset (default: the snapshot file name); cannot be
+        /// combined with --dataset-id
+        #[clap(
+            long,
+            conflicts_with = "dataset_id",
+            value_parser = NonEmptyStringValueParser::new()
+        )]
         dataset_name: Option<String>,
 
-        /// New dataset description
-        #[clap(long)]
+        /// Description for a new dataset; cannot be combined with --dataset-id
+        #[clap(
+            long,
+            conflicts_with = "dataset_id",
+            value_parser = NonEmptyStringValueParser::new()
+        )]
         dataset_description: Option<String>,
 
         /// Monitor the restore task progress until completion
@@ -4930,15 +4950,25 @@ async fn monitor_task(client: &Client, task_id: TaskID) -> Result<(), Error> {
                 bar.finish();
             }
 
+            let failed = matches!(status.to_lowercase().as_str(), "failed" | "error");
+
             // Print final summary
             println!("\nTask completed with status: {}", status);
             if let Some(message) = info.message()
                 && !message.is_empty()
             {
-                println!("Message: {}", message);
+                if failed {
+                    eprintln!("Message: {}", message);
+                } else {
+                    println!("Message: {}", message);
+                }
             }
             for error in info.error_messages() {
-                println!("Error: {}", error);
+                if failed {
+                    eprintln!("Error: {}", error);
+                } else {
+                    println!("Error: {}", error);
+                }
             }
             if !stages.is_empty() {
                 println!("Stages:");
@@ -4959,7 +4989,7 @@ async fn monitor_task(client: &Client, task_id: TaskID) -> Result<(), Error> {
                 }
             }
 
-            if status.to_lowercase() == "failed" || status.to_lowercase() == "error" {
+            if failed {
                 // Find and print any error messages from stages
                 for (name, stage) in &stages {
                     if let Some(msg) = stage.message()
@@ -5466,7 +5496,7 @@ struct RestoreSnapshotParams {
     preferred_topic: Option<String>,
     fps: Option<u64>,
     autolabel: Vec<String>,
-    train_session_id: Option<String>,
+    model_session: Option<String>,
     model_artifact: Option<String>,
     autodepth: bool,
     dataset_id: Option<String>,
@@ -5492,7 +5522,7 @@ fn restore_options(params: &RestoreSnapshotParams) -> Result<SnapshotRestoreOpti
         },
     };
     let annotations = match (
-        params.train_session_id.as_deref(),
+        params.model_session.as_deref(),
         params.model_artifact.as_deref(),
     ) {
         (Some(session), Some(artifact)) => RestoreAnnotations::Model {
@@ -5512,7 +5542,7 @@ fn restore_options(params: &RestoreSnapshotParams) -> Result<SnapshotRestoreOpti
         .with_topics(params.topics.iter().cloned())
         .with_annotations(annotations)
         .with_autodepth(params.autodepth);
-    if let Some(topic) = params.preferred_topic.as_deref().filter(|t| !t.is_empty()) {
+    if let Some(topic) = params.preferred_topic.as_deref() {
         options = options.with_preferred_topic(topic);
     }
     if let Some(fps) = params.fps {
@@ -5535,6 +5565,7 @@ async fn handle_restore_snapshot(
         "Snapshot restore initiated for dataset: [{}]",
         result.dataset_id
     );
+    println!("Annotation set: [{}]", result.annotation_set_id);
 
     // Always print task ID if available (enables async workflow)
     if let Some(task_id) = result.task_id {
@@ -7877,7 +7908,7 @@ async fn run(args: Args) -> Result<(), Error> {
             preferred_topic,
             fps,
             autolabel,
-            train_session_id,
+            model_session,
             model_artifact,
             autodepth,
             dataset_id,
@@ -7895,7 +7926,7 @@ async fn run(args: Args) -> Result<(), Error> {
                     preferred_topic,
                     fps,
                     autolabel,
-                    train_session_id,
+                    model_session,
                     model_artifact,
                     autodepth,
                     dataset_id,
@@ -10118,48 +10149,120 @@ mod tests {
         #[test]
         fn restore_snapshot_flag_relationships() {
             let base = ["restore-snapshot", "p-1", "ss-1"];
-            assert!(parse(&base).is_ok());
-            // An annotation set only makes sense inside an existing dataset.
-            assert!(parse(&[&base[..], &["--annotation-set-id", "as-1"]].concat()).is_err());
-            assert!(
-                parse(
-                    &[
-                        &base[..],
-                        &["--dataset-id", "ds-1", "--annotation-set-id", "as-1"]
-                    ]
-                    .concat()
-                )
-                .is_ok()
+            let accepts = |extra: &[&str]| parse(&[&base[..], extra].concat()).is_ok();
+            assert!(accepts(&[]));
+
+            assert!(!accepts(&["--annotation-set-id", "as-1"]));
+            assert!(accepts(&[
+                "--dataset-id",
+                "ds-1",
+                "--annotation-set-id",
+                "as-1"
+            ]));
+
+            assert!(accepts(&[
+                "--dataset-name",
+                "n",
+                "--dataset-description",
+                "d"
+            ]));
+            assert!(!accepts(&["--dataset-id", "ds-1", "--dataset-name", "n"]));
+            assert!(!accepts(&[
+                "--dataset-id",
+                "ds-1",
+                "--dataset-description",
+                "d"
+            ]));
+
+            assert!(!accepts(&["--model-session", "t-1"]));
+            assert!(!accepts(&["--model-artifact", "m.onnx"]));
+            assert!(accepts(&[
+                "--model-session",
+                "t-1",
+                "--model-artifact",
+                "m.onnx"
+            ]));
+            assert!(!accepts(&[
+                "--model-session",
+                "t-1",
+                "--model-artifact",
+                "m.onnx",
+                "--autolabel",
+                "person"
+            ]));
+            assert!(!accepts(&[
+                "--model-artifact",
+                "m.onnx",
+                "--autolabel",
+                "person"
+            ]));
+            assert!(!accepts(&[
+                "--model-session",
+                "t-1",
+                "--autolabel",
+                "person"
+            ]));
+
+            for empty in [
+                &["--preferred-topic", ""][..],
+                &["--model-session", "t-1", "--model-artifact", ""],
+                &["--dataset-name", ""],
+                &["--dataset-description", ""],
+                &["--autolabel", "person,"],
+                &["--topics", ""],
+            ] {
+                assert!(!accepts(empty), "{empty:?}");
+            }
+            assert!(accepts(&["--fps", "0"]));
+            assert!(!accepts(&["--fps", "-1"]));
+        }
+
+        #[test]
+        fn restore_snapshot_maps_flags_onto_options() {
+            let mut params = restore_params();
+            let options = restore_options(&params).unwrap();
+            assert_eq!(options, SnapshotRestoreOptions::default());
+
+            params.autolabel = vec!["person".into()];
+            params.dataset_name = Some("n".into());
+            params.dataset_description = Some("d".into());
+            params.topics = vec!["camera_h264".into()];
+            params.preferred_topic = Some("/camera/h264".into());
+            params.fps = Some(2);
+            params.autodepth = true;
+            let options = restore_options(&params).unwrap();
+            assert_eq!(
+                options,
+                SnapshotRestoreOptions::new()
+                    .with_destination(RestoreDestination::NewDataset {
+                        name: Some("n".into()),
+                        description: Some("d".into()),
+                    })
+                    .with_annotations(RestoreAnnotations::Coco(vec!["person".into()]))
+                    .with_topics(["camera_h264"])
+                    .with_preferred_topic("/camera/h264")
+                    .with_fps(2)
+                    .with_autodepth(true)
             );
-            // A custom model needs its artifact, and excludes COCO autolabel.
-            assert!(parse(&[&base[..], &["--train-session-id", "t-1"]].concat()).is_err());
-            assert!(parse(&[&base[..], &["--model-artifact", "m.onnx"]].concat()).is_err());
-            assert!(
-                parse(
-                    &[
-                        &base[..],
-                        &["--train-session-id", "t-1", "--model-artifact", "m.onnx"]
-                    ]
-                    .concat()
-                )
-                .is_ok()
+
+            let mut params = restore_params();
+            params.dataset_id = Some("ds-20".into());
+            params.model_session = Some("t-40".into());
+            params.model_artifact = Some("m.onnx".into());
+            let options = restore_options(&params).unwrap();
+            assert_eq!(
+                options.destination,
+                RestoreDestination::ExistingDataset {
+                    dataset_id: DatasetID::from(0x20u64),
+                    annotation_set_id: None,
+                }
             );
-            assert!(
-                parse(
-                    &[
-                        &base[..],
-                        &[
-                            "--train-session-id",
-                            "t-1",
-                            "--model-artifact",
-                            "m.onnx",
-                            "--autolabel",
-                            "person"
-                        ]
-                    ]
-                    .concat()
-                )
-                .is_err()
+            assert_eq!(
+                options.annotations,
+                RestoreAnnotations::Model {
+                    session: TrainingSessionID::from(0x40u64),
+                    artifact: "m.onnx".into(),
+                }
             );
         }
 
@@ -10171,7 +10274,7 @@ mod tests {
                 preferred_topic: None,
                 fps: None,
                 autolabel: vec![],
-                train_session_id: None,
+                model_session: None,
                 model_artifact: None,
                 autodepth: false,
                 dataset_id: None,
@@ -10217,7 +10320,7 @@ mod tests {
             params.topics = vec!["camera_jpeg".into()];
             params.preferred_topic = Some("/camera".into());
             params.fps = Some(5);
-            params.train_session_id = Some("t-40".into());
+            params.model_session = Some("t-40".into());
             params.model_artifact = Some("m.onnx".into());
             params.dataset_id = Some("ds-20".into());
             params.annotation_set_id = Some("as-30".into());
@@ -10241,25 +10344,6 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn restore_snapshot_drops_empty_preferred_topic() {
-            let server = MockServer::start().await;
-            Mock::given(method("POST"))
-                .and(path("/api"))
-                .respond_with(ResponseTemplate::new(200).set_body_json(restore_result_body(None)))
-                .mount(&server)
-                .await;
-
-            let client = client_for(&server.uri());
-            let mut params = restore_params();
-            params.preferred_topic = Some(String::new());
-            handle_restore_snapshot(&client, params).await.unwrap();
-
-            let sent = requests_for(&server, "snapshots.restore").await;
-            assert!(sent[0]["params"].get("preferred_topic").is_none());
-            assert!(sent[0]["params"].get("annotation_set_id").is_none());
-        }
-
-        #[tokio::test]
         async fn restore_snapshot_rejects_malformed_ids_before_any_request() {
             let server = MockServer::start().await;
             let client = client_for(&server.uri());
@@ -10271,7 +10355,7 @@ mod tests {
                     p.annotation_set_id = Some("bogus".into());
                 },
                 |p| {
-                    p.train_session_id = Some("bogus".into());
+                    p.model_session = Some("bogus".into());
                     p.model_artifact = Some("m.onnx".into());
                 },
             ];

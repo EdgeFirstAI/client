@@ -5371,7 +5371,7 @@ fn test_snapshot_restore_with_mcap_processing() -> Result<(), Box<dyn std::error
     // `edgefirst-client restore-snapshot <project_id> <snapshot-id> \
     //                                    --dataset-id <existing_dataset_id> \
     //                                    --annotation-set-id <annotation_set_id> \
-    //                                    --train-session-id t-<id> \
+    //                                    --model-session t-<id> \
     //                                    --model-artifact <model>.fp32.onnx`
     println!("=== STEP 4: Restore into an existing dataset with custom model detections ===");
     if let Some((session_id, model_artifact)) =
@@ -5390,7 +5390,7 @@ fn test_snapshot_restore_with_mcap_processing() -> Result<(), Box<dyn std::error
                 &target.0,
                 "--annotation-set-id",
                 &annotation_set_id,
-                "--train-session-id",
+                "--model-session",
                 &session_id,
                 "--model-artifact",
                 &model_artifact,
