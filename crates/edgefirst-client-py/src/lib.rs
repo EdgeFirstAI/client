@@ -7644,7 +7644,11 @@ impl Client {
     ///     server in paginated batches. Progress unit is samples fetched.
     ///
     /// Returns:
-    ///     Polars DataFrame with 13 columns (2025.10 schema)
+    ///     Polars DataFrame whose columns are drawn from name, frame,
+    ///     object_id, tracking_id, label, label_index, group, mask, box2d,
+    ///     box3d, size, location, pose, degradation and the other columns
+    ///     described in DATASET_FORMAT.md. Only `name` is always present;
+    ///     every other column is omitted when all its values are null.
     ///
     /// Example:
     ///     >>> df = client.samples_dataframe(
@@ -10050,6 +10054,16 @@ impl Annotation {
     #[setter]
     pub fn set_occlusion(&mut self, value: Option<u8>) {
         self.0.set_occlusion(value);
+    }
+
+    #[getter]
+    pub fn tracking_id(&self) -> Option<String> {
+        self.0.tracking_id().cloned()
+    }
+
+    #[setter]
+    pub fn set_tracking_id(&mut self, value: Option<String>) {
+        self.0.set_tracking_id(value);
     }
 
     /// Sets the 2D bounding box for this annotation.

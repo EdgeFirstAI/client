@@ -426,6 +426,7 @@ Both formats share the same logical schema. Arrow IPC is optimized for local per
     ('name', String),
     ('frame', UInt32),  # Corrected from UInt64 in 2025.10 spec — implementation always used UInt32
     ('object_id', String),
+    ('tracking_id', String),  # OPTIONAL - track identifier, independent of object_id
     ('label', Categorical(ordering='physical')),
     ('label_index', UInt64),
     ('group', Categorical(ordering='physical')),
@@ -910,6 +911,17 @@ Readers should handle any version they recognize. Unknown future versions should
 
 > **Compatibility note**: Prior documentation referred to this field as `object_reference`. The client now uses `object_id` while still accepting `object_reference` when parsing older data.
 
+#### tracking_id
+
+**Type**: `String` (nullable), annotation-level
+**Description**: Track identifier for the annotation, as assigned by a source dataset or tracker. It is independent of `object_id`, which links the geometries of one object and tracks objects across frames. Source track identifiers that already populate `object_id`, such as the VisDrone `target_id`, stay in `object_id`.
+
+**JSON representation**: top-level `"tracking_id": "<id>"` on each annotation, omitted when absent. An empty or non-string value reads as absent, and setting an empty string stores none.
+
+**Writers**: `samples_dataframe` (and the commands built on it, such as `download-annotations`) write the column when at least one annotation has a `tracking_id`; otherwise the column is dropped like any all-null column. `upload-dataset` reads it when present. The VisDrone and COCO converters do not write it.
+
+**Studio compatibility**: EdgeFirst Studio does not store `tracking_id` from `upload-dataset`. Servers that hold it for an annotation return it through `samples.list`; otherwise the client reads it as null. `upload-dataset` sends it anyway and warns when the column is present.
+
 #### label / label_name
 
 **Type**: `Categorical` (String)
@@ -1067,7 +1079,9 @@ For a dataset with labels `[person, car, tree]` imported from COCO, `label_index
 
 **JSON representation**: nested object `"attributes": {"truncation": 1, "occlusion": 2}`, omitted when both are absent.
 
-**Studio compatibility**: EdgeFirst Studio does not store these fields yet. `upload-dataset` sends them and warns that they are not persisted; the Arrow file remains the source of truth.
+**Studio compatibility**: EdgeFirst Studio does not store these fields from `upload-dataset`. Servers that hold them for an annotation return them through `samples.list` in the `attributes` object, which may carry other keys; otherwise the client reads them as null. The client keeps only `truncation` and `occlusion` from that object, so other keys are not written to the Arrow file and are not sent back on upload. `upload-dataset` sends them anyway and warns when the columns are present; the Arrow file remains the source of truth.
+
+**Reading**: the client reads `attributes` leniently. A value that is not an object is treated as absent, a `truncation` or `occlusion` value that is not an integer in 0..=255 (for example KITTI DontCare `-1`) is treated as absent for that key, and other keys are ignored.
 
 ---
 
@@ -2000,6 +2014,12 @@ This version adds two annotation-metadata columns and deprecates the one they re
 - **`visdrone-to-arrow`**: drops VisDrone categories 0 and 11 by default and indexes the ten remaining classes 0–9 (`pedestrian` = 0 … `motor` = 9). `--keep-ignored` keeps them as unlabelled rows flagged `ignore`/`exclude` instead.
 - **`arrow-to-coco`**: writes `iscrowd=1` from labelled `ignore` rows; unlabelled `ignore` rows and all `exclude` rows have no COCO equivalent and are skipped with one warning giving the count. `exclude` rows create no COCO category.
 - **Uploads**: `upload-dataset`, `populate_samples`/`populate_samples_with_concurrency`, `import-coco` and `import-coco --update` drop annotations flagged `ignore` or `exclude` (including COCO crowd annotations) and log one warning per upload or import with the count, since EdgeFirst Studio does not store these flags yet.
+
+#### Additions to 2026.10
+
+These optional columns were added without changing `schema_version`. Readers that do not know them ignore them.
+
+- **`tracking_id` column** (`String`, optional): track identifier carried on the JSON wire as a top-level `tracking_id` key on each annotation. Independent of `object_id`. See [tracking_id](#tracking_id).
 
 #### Clarifications to 2026.10
 

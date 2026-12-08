@@ -2798,18 +2798,70 @@ class Annotation:
 
     @property
     def truncation(self) -> Optional[int]:
-        """Source truncation flag (VisDrone: 0 none, 1 = 1..50%)."""
+        """
+        Source truncation level, stored under ``truncation`` in the
+        annotation's ``attributes`` object. VisDrone: 0 none, 1 = 1..50%.
+
+        Assigning a value outside 0..255 raises ``OverflowError``. With
+        truncation and occlusion both None the annotation has no
+        ``attributes``.
+
+        Returns:
+            Optional[int]: The truncation level, or None when unset or when
+            the server value is not an integer in 0..255.
+
+        Examples:
+            >>> ann = Annotation()
+            >>> ann.truncation = 1
+            >>> ann.truncation  # Returns: 1
+        """
         ...
 
     @truncation.setter
     def truncation(self, value: Optional[int]) -> None: ...
     @property
     def occlusion(self) -> Optional[int]:
-        """Source occlusion flag (VisDrone: 0 none, 1 = 1..50%, 2 > 50%)."""
+        """
+        Source occlusion level, stored under ``occlusion`` in the
+        annotation's ``attributes`` object. VisDrone: 0 none, 1 = 1..50%,
+        2 > 50%.
+
+        Assigning a value outside 0..255 raises ``OverflowError``.
+
+        Returns:
+            Optional[int]: The occlusion level, or None when unset or when
+            the server value is not an integer in 0..255.
+
+        Examples:
+            >>> ann = Annotation()
+            >>> ann.occlusion = 2
+            >>> ann.occlusion  # Returns: 2
+        """
         ...
 
     @occlusion.setter
     def occlusion(self, value: Optional[int]) -> None: ...
+    @property
+    def tracking_id(self) -> Optional[str]:
+        """
+        The track identifier, independent of ``object_id``. Setting an
+        empty string stores None.
+
+        Returns:
+            Optional[str]: The track identifier (wire key ``tracking_id``),
+            or None when unset, or when the server returns it absent, null,
+            empty or not a string. Assign a ``str`` or ``None``; any other
+            type raises ``TypeError``.
+
+        Examples:
+            >>> ann = Annotation()
+            >>> ann.tracking_id = "track-7"
+            >>> ann.tracking_id  # Returns: "track-7"
+        """
+        ...
+
+    @tracking_id.setter
+    def tracking_id(self, value: Optional[str]) -> None: ...
     @property
     def box2d(self) -> Optional[Box2d]:
         """
@@ -7346,10 +7398,12 @@ class Client:
         """
         Get samples as a DataFrame with complete 2025.10 schema.
 
-        This method returns a DataFrame with 13 columns following the
-        EdgeFirst Dataset Format 2025.10 specification, including optional
-        metadata columns (size, location, pose, degradation) that may be
-        populated from sample sensor data.
+        This method returns a DataFrame following the EdgeFirst Dataset
+        Format 2025.10 specification, including optional metadata columns
+        (size, location, pose, degradation) that may be populated from sample
+        sensor data. Optional columns (for example ``tracking_id``,
+        ``timestamp``, score and flag columns) are present only when at least
+        one annotation or sample carries a value.
 
         Args:
             dataset_id (Union[DatasetID, int, str]): ID of the dataset.
@@ -7372,9 +7426,13 @@ class Client:
             Progress unit is samples fetched.
 
         Returns:
-            DataFrame: A Polars DataFrame with 13 columns (name, frame,
-                      object_id, label, label_index, group, mask, box2d,
-                      box3d, size, location, pose, degradation).
+            DataFrame: A Polars DataFrame whose columns are drawn from
+                      name, frame, object_id, tracking_id, label,
+                      label_index, group, mask, box2d, box3d, size,
+                      location, pose, degradation and the other columns
+                      described in DATASET_FORMAT.md. Only ``name`` is
+                      always present; every other column is omitted when
+                      all its values are null.
 
         See also:
             CLI ``download-annotations`` exports Arrow for ``polars.read_ipc``.
