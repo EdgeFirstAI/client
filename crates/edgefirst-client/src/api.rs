@@ -999,22 +999,259 @@ impl Snapshot {
     }
 }
 
+/// Where [`Client::restore_snapshot`] writes the restored samples.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RestoreDestination {
+    /// A new dataset in the project. A `None` or empty `name` names it after
+    /// the snapshot file; a `None` or empty `description` uses
+    /// `Restored from snapshot on <date>`.
+    NewDataset {
+        /// Name of the new dataset.
+        name: Option<String>,
+        /// Description of the new dataset.
+        description: Option<String>,
+    },
+    /// An existing dataset of the project. `annotation_set_id: None` creates a
+    /// new annotation set named "annotations" in it.
+    ExistingDataset {
+        /// The dataset to import into.
+        dataset_id: DatasetID,
+        /// An annotation set of `dataset_id` to import the annotations into.
+        annotation_set_id: Option<AnnotationSetID>,
+    },
+}
+
+impl Default for RestoreDestination {
+    /// `NewDataset { name: None, description: None }`.
+    fn default() -> Self {
+        RestoreDestination::NewDataset {
+            name: None,
+            description: None,
+        }
+    }
+}
+
+/// The annotations [`Client::restore_snapshot`] imports.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RestoreAnnotations {
+    /// The annotations stored in the snapshot: an MCAP's recorded detections,
+    /// or a dataset snapshot's annotations.
+    #[default]
+    FromSnapshot,
+    /// Auto-annotates with the COCO model (AGTG), keeping these COCO class
+    /// labels. The list and each label must not be empty.
+    Coco(Vec<String>),
+    /// Auto-annotates with an ONNX artifact of a training session.
+    Model {
+        /// The training session that produced the artifact.
+        session: TrainingSessionID,
+        /// The artifact file name, for example `model.fp32.onnx`. Must not be
+        /// empty.
+        artifact: String,
+    },
+}
+
+/// Options for [`Client::restore_snapshot`].
+///
+/// The default restores into a new dataset named after the snapshot file,
+/// imports every topic kind at the FPS recorded in the MCAP, imports the
+/// annotations stored in the snapshot, and generates no depth maps. `topics`,
+/// `preferred_topic` and `fps` apply to MCAP snapshots only.
+///
+/// # Example
+///
+/// ```
+/// use edgefirst_client::{RestoreAnnotations, RestoreDestination, SnapshotRestoreOptions};
+///
+/// let options = SnapshotRestoreOptions::new()
+///     .with_destination(RestoreDestination::NewDataset {
+///         name: Some("Highway".into()),
+///         description: None,
+///     })
+///     .with_topics(["camera_h264", "radar_pcd"])
+///     .with_fps(1)
+///     .with_annotations(RestoreAnnotations::Coco(vec!["person".into(), "car".into()]))
+///     .with_autodepth(true);
+/// assert_eq!(options.fps, Some(1));
+/// ```
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SnapshotRestoreOptions {
+    /// Where the samples are written.
+    pub destination: RestoreDestination,
+    /// Topic kinds to import: `camera_jpeg`, `camera_h264`, `radar_pcd`,
+    /// `radar_cube`, `lidar_pcd`, `lidar_depth_map`, `lidar_reflect_map`,
+    /// `pose`, `location`. Empty imports every kind. A kind is not an MCAP
+    /// topic path.
+    pub topics: Vec<String>,
+    /// MCAP topic path that drives the output, for example `/camera/h264`:
+    /// one sample is written per kept message on it. `None` or an empty string
+    /// picks the H.264 topic, then the JPEG topic, then the topic with the
+    /// most messages.
+    pub preferred_topic: Option<String>,
+    /// Frames per second to import. `None` or `Some(0)` imports at the FPS
+    /// recorded in the MCAP.
+    pub fps: Option<u64>,
+    /// The annotations to import.
+    pub annotations: RestoreAnnotations,
+    /// Generates depth maps (Maivin and Raivin cameras only).
+    pub autodepth: bool,
+}
+
+impl SnapshotRestoreOptions {
+    /// Returns the default options.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets where the samples are written.
+    pub fn with_destination(mut self, destination: RestoreDestination) -> Self {
+        self.destination = destination;
+        self
+    }
+
+    /// Sets the topic kinds to import.
+    pub fn with_topics<I, S>(mut self, topics: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.topics = topics.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Sets the MCAP topic path that drives the output; an empty string is the
+    /// same as not setting it.
+    pub fn with_preferred_topic(mut self, topic: impl Into<String>) -> Self {
+        self.preferred_topic = Some(topic.into());
+        self
+    }
+
+    /// Sets the frames per second to import; 0 imports at the recorded FPS.
+    pub fn with_fps(mut self, fps: u64) -> Self {
+        self.fps = Some(fps);
+        self
+    }
+
+    /// Sets the annotations to import.
+    pub fn with_annotations(mut self, annotations: RestoreAnnotations) -> Self {
+        self.annotations = annotations;
+        self
+    }
+
+    /// Sets whether depth maps are generated.
+    pub fn with_autodepth(mut self, autodepth: bool) -> Self {
+        self.autodepth = autodepth;
+        self
+    }
+
+    /// Returns `Error::InvalidParameters` for a value the server would
+    /// ignore or misread.
+    pub(crate) fn validate(&self) -> Result<(), Error> {
+        let invalid = |msg: &str| Err(Error::InvalidParameters(msg.to_owned()));
+        for topic in &self.topics {
+            if topic.is_empty() {
+                return invalid("a topic kind is empty");
+            }
+            if topic.contains('/') {
+                return Err(Error::InvalidParameters(format!(
+                    "'{topic}' is an MCAP topic path; topics takes topic kinds such as camera_h264"
+                )));
+            }
+        }
+        match &self.annotations {
+            RestoreAnnotations::Coco(labels) if labels.is_empty() => {
+                return invalid("COCO auto-annotation needs at least one label");
+            }
+            RestoreAnnotations::Coco(labels) if labels.iter().any(String::is_empty) => {
+                return invalid("a COCO label is empty");
+            }
+            RestoreAnnotations::Model { artifact, .. } if artifact.is_empty() => {
+                return invalid("the model artifact name is empty");
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
 #[derive(Serialize, Debug)]
-pub struct SnapshotRestore {
+pub(crate) struct SnapshotRestore<'a> {
     pub project_id: ProjectID,
     pub snapshot_id: SnapshotID,
-    pub fps: u64,
-    #[serde(rename = "enabled_topics", skip_serializing_if = "Vec::is_empty")]
-    pub topics: Vec<String>,
-    #[serde(rename = "label_names", skip_serializing_if = "Vec::is_empty")]
-    pub autolabel: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fps: Option<u64>,
+    #[serde(
+        rename = "enabled_topics",
+        skip_serializing_if = "<[String]>::is_empty"
+    )]
+    pub topics: &'a [String],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preferred_topic: Option<&'a str>,
+    #[serde(rename = "label_names", skip_serializing_if = "<[String]>::is_empty")]
+    pub autolabel: &'a [String],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub train_session_id: Option<TrainingSessionID>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub artifact: Option<&'a str>,
     #[serde(rename = "depth_gen")]
     pub autodepth: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub agtg_pipeline: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub dataset_name: Option<String>,
+    pub dataset_id: Option<DatasetID>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub dataset_description: Option<String>,
+    pub annotation_set_id: Option<AnnotationSetID>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dataset_name: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dataset_description: Option<&'a str>,
+}
+
+impl<'a> SnapshotRestore<'a> {
+    pub(crate) fn new(
+        project_id: ProjectID,
+        snapshot_id: SnapshotID,
+        options: &'a SnapshotRestoreOptions,
+    ) -> Self {
+        let non_empty = |value: &'a Option<String>| value.as_deref().filter(|v| !v.is_empty());
+        let (dataset_id, annotation_set_id, dataset_name, dataset_description) =
+            match &options.destination {
+                RestoreDestination::NewDataset { name, description } => {
+                    (None, None, non_empty(name), non_empty(description))
+                }
+                RestoreDestination::ExistingDataset {
+                    dataset_id,
+                    annotation_set_id,
+                } => (Some(*dataset_id), *annotation_set_id, None, None),
+            };
+        let (autolabel, train_session_id, artifact): (&[String], _, _) = match &options.annotations
+        {
+            RestoreAnnotations::FromSnapshot => (&[], None, None),
+            RestoreAnnotations::Coco(labels) => (labels, None, None),
+            RestoreAnnotations::Model { session, artifact } => {
+                (&[], Some(*session), Some(artifact.as_str()))
+            }
+        };
+        SnapshotRestore {
+            project_id,
+            snapshot_id,
+            fps: options.fps.filter(|&fps| fps > 0),
+            topics: &options.topics,
+            preferred_topic: non_empty(&options.preferred_topic),
+            autolabel,
+            train_session_id,
+            artifact,
+            autodepth: options.autodepth,
+            agtg_pipeline: matches!(options.annotations, RestoreAnnotations::Coco(_)),
+            dataset_id,
+            annotation_set_id,
+            dataset_name,
+            dataset_description,
+        }
+    }
 }
 
 #[derive(Deserialize, Debug)]
@@ -2070,6 +2307,10 @@ pub struct TaskInfo {
     workflow: String,
     status: Option<String>,
     #[serde(default)]
+    message: Option<String>,
+    #[serde(default)]
+    error_messages: Option<Vec<String>>,
+    #[serde(default)]
     progress: TaskProgress,
     #[serde(
         rename = "created_date",
@@ -2114,6 +2355,16 @@ impl TaskInfo {
 
     pub fn status(&self) -> &Option<String> {
         &self.status
+    }
+
+    /// Task-level message reported by the server, if any.
+    pub fn message(&self) -> Option<&str> {
+        self.message.as_deref()
+    }
+
+    /// Error messages the task reported; empty when none.
+    pub fn error_messages(&self) -> &[String] {
+        self.error_messages.as_deref().unwrap_or_default()
     }
 
     pub async fn set_status(&mut self, client: &Client, status: &str) -> Result<(), Error> {

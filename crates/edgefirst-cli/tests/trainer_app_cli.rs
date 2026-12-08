@@ -415,6 +415,75 @@ async fn failed_task_monitor_exits_1_without_an_error_line() {
 }
 
 #[tokio::test]
+async fn failed_task_monitor_prints_task_message_and_errors_on_stderr() {
+    let server = MockServer::start().await;
+    mock_auth(&server).await;
+    mock_rpc(
+        &server,
+        "task.get",
+        rpc_result(json!({
+            "id": 0x51e6,
+            "type": "mcap-importer",
+            "task_description": "failing import",
+            "status": "error",
+            "message": "import failed",
+            "error_messages": ["PreferredTopicNotFound: /camera/h264"],
+            "created_date": "2026-12-03T20:58:45Z",
+            "end_date": "2026-12-03T21:58:45Z",
+        })),
+    )
+    .await;
+    let home = TempDir::new().unwrap();
+
+    let output = cli(&server, &home)
+        .args(["task", "task-51e6", "--monitor"])
+        .output()
+        .expect("run");
+
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("Message: import failed"), "{stderr}");
+    assert!(
+        stderr.contains("Error: PreferredTopicNotFound: /camera/h264"),
+        "{stderr}"
+    );
+    assert!(!stdout.contains("import failed"), "{stdout}");
+    assert!(!stdout.contains("PreferredTopicNotFound"), "{stdout}");
+}
+
+#[tokio::test]
+async fn restore_snapshot_prints_dataset_annotation_set_and_task() {
+    let server = MockServer::start().await;
+    mock_auth(&server).await;
+    mock_rpc(
+        &server,
+        "snapshots.restore",
+        rpc_result(json!({
+            "id": 0x10,
+            "description": "drive.mcap",
+            "dataset_name": "drive",
+            "dataset_id": 0x20,
+            "annotation_set_id": 0x30,
+            "task_id": 0x99,
+        })),
+    )
+    .await;
+    let home = TempDir::new().unwrap();
+
+    let output = cli(&server, &home)
+        .args(["restore-snapshot", "p-1", "ss-10", "--dataset-id", "ds-20"])
+        .output()
+        .expect("run");
+
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("dataset: [ds-20]"), "{stdout}");
+    assert!(stdout.contains("Annotation set: [as-30]"), "{stdout}");
+    assert!(stdout.contains("Task: [task-99]"), "{stdout}");
+}
+
+#[tokio::test]
 async fn token_renewal_failure_exits_1() {
     let server = MockServer::start().await;
     mock_rpc(

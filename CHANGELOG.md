@@ -17,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `trainer-schemas` lists the trainer apps from Studio's app list, one per line as `name: title (version)`, and `trainer-schema` prints one line per parameter with its dotted path, type and constraints.
 - `StartTrainingRequest` has a new `weights_artifact` field; struct literals must set it.
 - `SchemaField` has new public fields `show_on_false` and `extra`, and `SchemaFieldType` has new variants (`Experiment`, `Weights`, `Snapshot`, `Env`, `Selection`, `Artifacts`); struct literals and exhaustive matches must be updated.
+- `Client::restore_snapshot` takes its options as a `&SnapshotRestoreOptions` after the project and snapshot IDs, in place of the `topics`, `autolabel`, `autodepth`, `dataset_name` and `dataset_description` arguments. For example, `client.restore_snapshot(p, s, &topics, &labels, true, Some("Highway"), None)` becomes `client.restore_snapshot(p, s, &SnapshotRestoreOptions::new().with_topics(topics).with_annotations(RestoreAnnotations::Coco(labels)).with_autodepth(true).with_destination(RestoreDestination::NewDataset { name: Some("Highway".into()), description: None }).with_fps(1))`; with no labels, leave the annotations at their default.
+- `restore-snapshot`, `Client::restore_snapshot` and Python `Client.restore_snapshot` and `Snapshot.restore` import an MCAP at the FPS recorded in it unless an FPS is given, no longer at 1 FPS. Pass `--fps 1`, `.with_fps(1)` or `fps=1` for 1 FPS. Studio servers before 4.7.2 import at 1 FPS when no FPS is given.
+- Python `Client.restore_snapshot` and `Snapshot.restore` keep their positional arguments, with `topics`, `autolabel` and `autodepth` now optional, and take every new option as a keyword-only argument. A malformed ID or an invalid combination of options raises `ValueError` before any request.
+- `restore-snapshot --topics`, `SnapshotRestoreOptions::topics` and Python `topics` take topic kinds (`camera_jpeg`, `camera_h264`, `radar_pcd`, `radar_cube`, `lidar_pcd`, `lidar_depth_map`, `lidar_reflect_map`, `pose`, `location`). An MCAP topic path or an empty entry is rejected before any request, as are an empty COCO label and an empty model artifact. An empty preferred topic, dataset name or dataset description is the same as not giving one.
 
 ### Added
 
@@ -25,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `StartTrainingRequest::weights_artifact` (Python `weights_artifact`, CLI `--weights-artifact`) selects the artifact of `weights_session` to start from.
 - `training-session --monitor` follows a running session's progress with a progress bar until it finishes, exiting non-zero if it fails. This is the same display `start-training-session --monitor` shows, so a detached launch can be attached to later.
 - `training-session` reports the status of the session's task and the progress, status and latest message of each of its stages.
+- `restore-snapshot --dataset-id` and `--annotation-set-id` import into an existing dataset and one of its annotation sets, `--preferred-topic` sets the MCAP topic that drives the output, `--fps` sets the import FPS, and `--model-session` with `--model-artifact` auto-annotates the import with a training session's ONNX artifact. `restore-snapshot` prints the annotation set it imports into. Rust: `SnapshotRestoreOptions`, `RestoreDestination` and `RestoreAnnotations`. Python `Client.restore_snapshot` and `Snapshot.restore` take the same options as the keyword-only arguments `dataset_id`, `annotation_set_id`, `preferred_topic`, `fps`, `model_session` and `model_artifact`. The topic kinds, the preferred topic and the model options need Studio server 4.7.2 or later.
+- `TaskInfo::message` and `TaskInfo::error_messages` (Python `TaskInfo.message` and `TaskInfo.error_messages`) return the task's own message and error list.
 
 ### Deprecated
 
@@ -34,6 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `is_kubernetes` (CLI `--kubernetes`) is refused with an error naming it, rather than silently creating a user-managed session that never runs. No Studio server schedules a training session onto a Kubernetes runner.
 - `--monitor` follows a task until the task itself finishes, not its first finished stage. A task counts as finished once it carries an end date later than its creation date, or reports a failed, error or cancelled status.
+- Downloading samples no longer fails with `data did not match any variant of untagged enum AnnotationsFormat` when a 3D box has a `null` extent. `Box3d` reads a null extent as 0.0.
+- `task <id>` and `task <id> --monitor` print the task's own message and error list, so a failed import shows its reason. For a failed task, `--monitor` prints them to stderr.
 
 ## [2.22.0] - 2026-11-30
 
