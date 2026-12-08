@@ -2,19 +2,18 @@
 """
 Studio integration tests for ``Client.restore_snapshot``.
 
-Mirrors ``test_snapshot_restore_with_mcap_processing`` in the CLI tests, in
-the same order:
-
 1. Restore an MCAP snapshot into a new dataset with AGTG and auto-depth.
 2. Restore an MCAP snapshot into an existing dataset with a preferred topic.
 3. Restore an MCAP snapshot limited to image topics.
 4. Restore an EdgeFirst Dataset snapshot using a custom model.
 
-Fixtures are found by name in the "Unit Testing" project and a missing
-fixture skips the test. ``TEST_RESTORE_TIMEOUT`` sets the seconds to wait for
-each restore task.
+The tests run only with ``TEST_SNAPSHOT_RESTORE=1`` and Studio credentials;
+otherwise the module is skipped. Fixtures are found by name in the "Unit
+Testing" project, and a missing project or fixture skips the affected tests.
+``TEST_RESTORE_TIMEOUT`` sets the seconds to wait for each restore task.
 
-The topic filter needs a server with dve-database v4.7.x or later.
+The preferred topic, the topic filter and the custom model need Studio
+server 4.7.2 or later.
 """
 
 import time
@@ -39,7 +38,15 @@ CUSTOM_TRAIN_SESSION = "MPKcsp19n-seg-coffeecups"
 MODEL_ARTIFACT_SUFFIX = ".fp32.onnx"
 RESTORE_TIMEOUT = int(environ.get("TEST_RESTORE_TIMEOUT", "1800"))
 POLL_INTERVAL = 10
-TERMINAL_STATUSES = ("complete", "error", "terminated", "deleted")
+TERMINAL_STATUSES = (
+    "complete",
+    "error",
+    "failed",
+    "cancelled",
+    "canceled",
+    "terminated",
+    "deleted",
+)
 # File type names the server reports for sample files.
 DEPTH_NAMES = {"depth.png"}
 SENSOR_NAMES = {
@@ -55,7 +62,12 @@ SENSOR_NAMES = {
 class TestSnapshotRestore(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.client = get_client()
+        if environ.get("TEST_SNAPSHOT_RESTORE") != "1":
+            raise unittest.SkipTest("set TEST_SNAPSHOT_RESTORE=1 to run")
+        try:
+            cls.client = get_client()
+        except RuntimeError as err:
+            raise unittest.SkipTest(str(err)) from err
         projects = cls.client.projects(TEST_PROJECT_NAME)
         if not projects:
             raise unittest.SkipTest(f"Project {TEST_PROJECT_NAME!r} not found")
@@ -117,12 +129,13 @@ class TestSnapshotRestore(unittest.TestCase):
         self.assertEqual(status, "complete", f"restore task ended {status!r}")
 
     def restore(self, snapshot_id, **kwargs):
-        """Start a restore, track its dataset for cleanup and wait."""
+        """Start a restore, track its dataset for cleanup, wait, and return
+        the restore result."""
         result = self.client.restore_snapshot(self.project_id, snapshot_id, **kwargs)
         if result.dataset_id is not None:
             self.track(result.dataset_id)
         self.wait_for_task(result.task_id)
-        return result.dataset_id
+        return result
 
     def contents(self, dataset_id):
         """Read the labels, annotations and sample files of a dataset."""
@@ -175,7 +188,7 @@ class TestSnapshotRestore(unittest.TestCase):
 
     def test_1_restore_new_dataset_with_agtg_and_depth(self):
         snapshot_id = self.find_snapshot(MCAP_SNAPSHOT_DEFAULT)
-        dataset_id = self.restore(
+        result = self.restore(
             snapshot_id,
             autolabel=["person", "car", "truck"],
             autodepth=True,
@@ -185,6 +198,7 @@ class TestSnapshotRestore(unittest.TestCase):
             ),
             fps=1,
         )
+        dataset_id = result.dataset_id
         self.assertIsNotNone(dataset_id)
         contents = self.contents(dataset_id)
         self.assertGreater(
@@ -221,13 +235,19 @@ class TestSnapshotRestore(unittest.TestCase):
     def test_2_restore_existing_dataset_with_preferred_topic(self):
         snapshot_id = self.find_snapshot(MCAP_SNAPSHOT_DEFAULT)
         dataset_id, annotation_set_id = self.create_dataset("restore-snapshot-test-2")
-        self.restore(
+        result = self.restore(
             snapshot_id,
             dataset_id=dataset_id,
             annotation_set_id=annotation_set_id,
             preferred_topic="/lidar/points",
             fps=1,
         )
+        self.assertEqual(
+            str(result.dataset_id),
+            str(dataset_id),
+            f"restore wrote to {result.dataset_id} instead of {dataset_id}",
+        )
+        self.assertEqual(str(result.annotation_set_id), str(annotation_set_id))
         contents = self.contents(dataset_id)
         self.assertGreater(
             contents.image_samples,
@@ -243,13 +263,14 @@ class TestSnapshotRestore(unittest.TestCase):
 
     def test_3_restore_image_topics_only(self):
         snapshot_id = self.find_snapshot(MCAP_SNAPSHOT_DEFAULT)
-        dataset_id = self.restore(
+        result = self.restore(
             snapshot_id,
             topics=["camera_jpeg", "camera_h264"],
             dataset_name="restore-snapshot-test-3",
             dataset_description="Dataset with only image topics",
             fps=1,
         )
+        dataset_id = result.dataset_id
         self.assertIsNotNone(dataset_id)
         contents = self.contents(dataset_id)
         self.assertGreater(
@@ -274,13 +295,19 @@ class TestSnapshotRestore(unittest.TestCase):
         snapshot_id = self.find_snapshot(ZIP_ARROW_SNAPSHOT_DEFAULT)
         session_id, model_artifact = self.find_session_model()
         dataset_id, annotation_set_id = self.create_dataset("restore-snapshot-test-4")
-        self.restore(
+        result = self.restore(
             snapshot_id,
             dataset_id=dataset_id,
             annotation_set_id=annotation_set_id,
             model_session=session_id,
             model_artifact=model_artifact,
         )
+        self.assertEqual(
+            str(result.dataset_id),
+            str(dataset_id),
+            f"restore wrote to {result.dataset_id} instead of {dataset_id}",
+        )
+        self.assertEqual(str(result.annotation_set_id), str(annotation_set_id))
         contents = self.contents(dataset_id)
         self.assertGreater(
             contents.image_samples,

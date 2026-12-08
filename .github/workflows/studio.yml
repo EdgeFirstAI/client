@@ -707,6 +707,7 @@ jobs:
           STUDIO_USERNAME: ${{ secrets.STUDIO_USERNAME }}
           STUDIO_PASSWORD: ${{ secrets.STUDIO_PASSWORD }}
           TEST_DATASET_TYPES: box2d,box3d,mask
+          TEST_SNAPSHOT_RESTORE: ${{ inputs.include_ignored && '1' || '' }}
           RUST_LOG: "edgefirst_client=trace"
 
       - name: Parse test results
