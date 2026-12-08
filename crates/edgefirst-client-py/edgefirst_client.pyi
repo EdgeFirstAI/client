@@ -7356,11 +7356,13 @@ class Client:
             Progress unit is samples fetched.
 
         Returns:
-            DataFrame: A Polars DataFrame with columns name, frame,
-                      object_id, tracking_id (optional), label, label_index,
-                      group, mask, box2d, box3d, size, location, pose,
-                      degradation, plus the other optional columns described
-                      in DATASET_FORMAT.md.
+            DataFrame: A Polars DataFrame whose columns are drawn from
+                      name, frame, object_id, tracking_id, label,
+                      label_index, group, mask, box2d, box3d, size,
+                      location, pose, degradation and the other columns
+                      described in DATASET_FORMAT.md. Only ``name`` is
+                      always present; every other column is omitted when
+                      all its values are null.
 
         See also:
             CLI ``download-annotations`` exports Arrow for ``polars.read_ipc``.
