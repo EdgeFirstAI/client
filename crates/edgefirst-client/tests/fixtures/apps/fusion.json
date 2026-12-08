@@ -1,0 +1,509 @@
+{
+  "id": 199,
+  "name": "fusion",
+  "version": "1.4.0",
+  "hash": "",
+  "type": "trainer",
+  "title": "EdgeFirst Fusion",
+  "author": "Au-Zone Technologies",
+  "docs": "https://doc.edgefirst.ai/latest/models/fusion/",
+  "description": "Train a bird's-eye-view occupancy model that fuses a camera image with a radar data cube. Creates a training session, trains on the selected dataset, and publishes ONNX, FP16 ONNX and zipped SavedModel artifacts with edgefirst.json metadata back to Studio for conversion.",
+  "date": "2026-11-17T17:25:58.410032Z",
+  "runs": 15,
+  "price": 0,
+  "schema": [
+    {
+      "gpu": 1,
+      "name": "fusion",
+      "type": "info",
+      "job-q": "example-training-queue",
+      "label": "EdgeFirst Fusion",
+      "vcpus": 8,
+      "memory": 30000,
+      "job-def": "arn:aws:batch:us-west-2:000000000000:job-definition/fusion:1",
+      "job-name": "fusion",
+      "job-type": "EC2",
+      "entrypoint": [
+        "/entrypoint.sh"
+      ],
+      "model_type": "fusion"
+    },
+    {
+      "name": "session",
+      "type": "group",
+      "label": "Training Session",
+      "children": [
+        {
+          "name": "session_name",
+          "type": "text",
+          "label": "Name",
+          "description": "Display name for the training session.\n"
+        },
+        {
+          "name": "session_description",
+          "type": "text",
+          "label": "Description",
+          "description": "Optional description for the training session.\n",
+          "is_multi_line": true
+        }
+      ]
+    },
+    {
+      "name": "dataset_selection",
+      "type": "group",
+      "label": "Source Dataset",
+      "children": [
+        {
+          "name": "dataset",
+          "type": "dataset",
+          "label": "Dataset",
+          "description": "The dataset and annotation set to train on.  The annotation set\nsupplies the 3D boxes the occupancy grid is built from.\n",
+          "enable_annotation_set_selection": true
+        }
+      ]
+    },
+    {
+      "name": "destination_experiment",
+      "type": "group",
+      "label": "Destination Experiment",
+      "children": [
+        {
+          "name": "experiment_id",
+          "type": "experiment",
+          "label": "Experiment",
+          "description": "The experiment this training session is created in.  Metrics and\nmodel artifacts are published here.\n"
+        }
+      ]
+    },
+    {
+      "name": "input",
+      "type": "group",
+      "label": "Model Input Parameters",
+      "children": [
+        {
+          "name": "camera",
+          "type": "bool",
+          "label": "Enable Camera Input",
+          "default": true,
+          "children": [
+            {
+              "name": "size",
+              "type": "select",
+              "label": "Input Size",
+              "default": "320x180",
+              "options": [
+                {
+                  "name": "320x180",
+                  "label": "320x180"
+                },
+                {
+                  "name": "480x270",
+                  "label": "480x270"
+                },
+                {
+                  "name": "640x360",
+                  "label": "640x360"
+                },
+                {
+                  "name": "960x540",
+                  "label": "960x540"
+                },
+                {
+                  "name": "1280x720",
+                  "label": "1280x720"
+                },
+                {
+                  "name": "1920x1080",
+                  "label": "1920x1080"
+                }
+              ],
+              "is_dropdown": true
+            },
+            {
+              "max": 128,
+              "min": 8,
+              "name": "filters",
+              "step": 8,
+              "type": "slider",
+              "label": "Camera Filters",
+              "default": 32,
+              "description": "The number of filters in the first layer of the camera input.  This \ncontrols the number of features the model can learn from the camera \ninput.  More filters can improve the model accuracy but require more \nmemory and computational resources.\n"
+            }
+          ],
+          "description": "Enable the camera input for the fusion model.  At least one of camera or \nradar must be enabled, the model is optimized to fuse both inputs.\n\nIt is suggested to maintain the aspect ratio of the camera, which is 16:9 \n(1920x1080) on the Raivin. For detection of people within 10m of the \ncamera we find 320x180 to give good results.  For detection of people \nwithin 20m of the camera we find 640x360 to give superior results.\n"
+        },
+        {
+          "name": "radar",
+          "type": "bool",
+          "label": "Enable Radar Input",
+          "default": true,
+          "children": [
+            {
+              "name": "module",
+              "type": "select",
+              "label": "Radar Module",
+              "default": "DRVEGRD-169",
+              "options": [
+                {
+                  "name": "DRVEGRD-169",
+                  "label": "DRVEGRD-169",
+                  "children": [
+                    {
+                      "name": "mode",
+                      "type": "select",
+                      "label": "Radar Range Mode",
+                      "default": "ultra-short",
+                      "options": [
+                        {
+                          "name": "ultra-short",
+                          "label": "Ultra Short (9m)"
+                        },
+                        {
+                          "name": "short",
+                          "label": "Short (19m)"
+                        },
+                        {
+                          "name": "medium",
+                          "label": "Medium (56m)"
+                        },
+                        {
+                          "name": "long",
+                          "label": "Long (130m)"
+                        }
+                      ],
+                      "description": "Radar range configuration mode.  The module spends a fixed\nnumber of range bins across whatever the mode reaches, so\nthe shortest mode that covers the detection range resolves\nthe finest.  A mode shorter than the detection range is\nrejected: no return can land beyond the module's reach, so\nthose cells would train as free space.\n",
+                      "is_dropdown": true
+                    }
+                  ]
+                },
+                {
+                  "name": "DRVEGRD-171",
+                  "label": "DRVEGRD-171",
+                  "children": [
+                    {
+                      "name": "mode",
+                      "type": "select",
+                      "label": "Radar Range Mode",
+                      "default": "short",
+                      "options": [
+                        {
+                          "name": "short",
+                          "label": "Short (42m)"
+                        },
+                        {
+                          "name": "medium",
+                          "label": "Medium (98m)"
+                        },
+                        {
+                          "name": "long",
+                          "label": "Long (240m)"
+                        }
+                      ],
+                      "description": "Radar range configuration mode.\n",
+                      "is_dropdown": true
+                    }
+                  ]
+                }
+              ],
+              "is_dropdown": true
+            },
+            {
+              "name": "sequence",
+              "type": "select",
+              "label": "Radar Sequence",
+              "default": "B",
+              "options": [
+                {
+                  "name": "A",
+                  "label": "A"
+                },
+                {
+                  "name": "B",
+                  "label": "B"
+                },
+                {
+                  "name": "AB",
+                  "label": "A/B"
+                }
+              ],
+              "description": "The radar module generates two chirp sequences, A and B.  By design the\nA sequence has a single TX antenna active while the B sequence has all\nof them active, with some chirp differences between the two.\n\nOn current DRVEGRD-169 firmware only one transmitter is ever active, so\nA and B carry substantially the same signal and A/B doubles the radar\ninput for no added information.  Train the DRVEGRD-169 on B.\n\nThe DRVEGRD-171 behaves as designed, so A, B and A/B are genuinely\ndifferent inputs on that module.\n",
+              "is_dropdown": true
+            },
+            {
+              "max": 128,
+              "min": 8,
+              "name": "filters",
+              "step": 8,
+              "type": "slider",
+              "label": "Radar Filters",
+              "default": 64,
+              "description": "The number of filters in the first layer of the radar input.  This \ncontrols the number of features the model can learn from the radar \ninput.  More filters can improve the model accuracy but require more \nmemory and computational resources.\n"
+            }
+          ],
+          "description": "Enable the radar input for the fusion model.  At least one of camera or \nradar must be enabled, the model is optimized to fuse both inputs.\n\nThe Raivin is available with two radar options, the default is the \nDRVEGRD-169.  A Raivin with DRVEGRD-171 is also available as an alpha kit.\n"
+        }
+      ]
+    },
+    {
+      "name": "output",
+      "type": "group",
+      "label": "Model Output Parameters",
+      "children": [
+        {
+          "max": 30,
+          "min": 1,
+          "name": "grid_range",
+          "step": 1,
+          "type": "slider",
+          "label": "Object Detection Range",
+          "default": 9,
+          "description": "The maximum range in meters for object detection.  The model will be trained\nto detect objects within this range, objects outside this range will not be\ndetected.  This is the forward extent of the occupancy grid, whose shape\n(the model output) is [grid_range, grid_width, n_classes].  The occupancy\ngrid scaling option will affect the resolution of the grid.\n\nThe parameter count grows with the grid's area, so the range is\ncapped well below the radar module's own maximum.\n"
+        },
+        {
+          "max": 60,
+          "min": 2,
+          "name": "grid_width",
+          "step": 1,
+          "type": "slider",
+          "label": "Object Detection Width",
+          "default": 18,
+          "description": "The lateral extent of the occupancy grid in meters, centred on the sensor,\nso a width of 18 covers 9 m to each side.  Set it to twice the detection\nrange for a square grid that reaches as far sideways as it does forward,\nor below that to cover only the width the radar's field of view resolves.\n\nThe parameter count grows with the grid's area, so this bounds the model\nthe same way the range does.\n"
+        },
+        {
+          "name": "grid_scale",
+          "type": "select",
+          "label": "Occupancy Grid Scaling",
+          "default": 1,
+          "options": [
+            {
+              "name": 1,
+              "label": "1x"
+            },
+            {
+              "name": 2,
+              "label": "2x"
+            },
+            {
+              "name": 4,
+              "label": "4x"
+            },
+            {
+              "name": 8,
+              "label": "8x"
+            }
+          ],
+          "description": "The occupancy grid scale multiplier for object detection resolution.\nAt 1x scale the occupancy grid cells are each 1m x 1m.  At each scale\nthe grid is upsampled by the multiplier, for example 2x scale would have\n0.5m x 0.5m grid cells while 4x scale would have 0.25m x 0.25m grid cells.\n\nThe ability of the model to accurately learn the occupancy grid at higher\nresolutions is dependent on the radar range configuration, camera size,\nand the radar module.  The DRVEGRD-171 radar module is capable of higher\nresolution detections than the DRVEGRD-169.\n",
+          "is_dropdown": true
+        },
+        {
+          "max": 128,
+          "min": 8,
+          "name": "output_filters",
+          "step": 8,
+          "type": "slider",
+          "label": "Output Filters",
+          "default": 64,
+          "description": "The number of output filters in the final block of the model.  This controls\nthe number of parameters in the occupancy grid before the classification output.\n"
+        }
+      ]
+    },
+    {
+      "name": "model",
+      "type": "group",
+      "label": "Model Parameters",
+      "children": [
+        {
+          "max": 128,
+          "min": 8,
+          "name": "backbone_filters",
+          "step": 8,
+          "type": "slider",
+          "label": "Backbone Filters",
+          "default": 16,
+          "description": "The number of filters in the first layer of the backbone of the model.  \nThis controls the number of features the model can learn from the input \ndata. More filters can improve the model accuracy but require more memory \nand computational resources.  With each block the number of filters is \ndoubled and spatial dimensions are halved.\n"
+        },
+        {
+          "max": 8,
+          "min": 4,
+          "name": "backbone_blocks",
+          "step": 1,
+          "type": "slider",
+          "label": "Backbone Blocks",
+          "default": 5,
+          "description": "The number of blocks in the backbone of the model.  This controls how many\nlayers are in the model, deeper models can learn more complex features but\nrequire more memory and computational resources.  Deeper models should be\nused when the dataset is sufficiently large to prevent overfitting, when\nthe dataset has over 100k samples a deeper model can be used.\n"
+        }
+      ]
+    },
+    {
+      "name": "train",
+      "type": "group",
+      "label": "Training Parameters",
+      "children": [
+        {
+          "max": 500,
+          "min": 1,
+          "name": "epochs",
+          "step": 1,
+          "type": "slider",
+          "label": "Epochs",
+          "default": 50,
+          "description": "The number of times the model will be trained on the entire dataset.  More\nepochs can improve the model accuracy but can also lead to overfitting.\n"
+        },
+        {
+          "max": 256,
+          "min": 8,
+          "name": "batch_size",
+          "step": 8,
+          "type": "slider",
+          "label": "Batch Size",
+          "default": 32,
+          "description": "The number of samples to process in a single training step.  Larger batch\nsizes can improve training speed but require more memory.\n"
+        },
+        {
+          "name": "max_lr",
+          "type": "select",
+          "label": "Learning Rate",
+          "default": 0.001,
+          "options": [
+            {
+              "name": 0.0001,
+              "label": "0.0001"
+            },
+            {
+              "name": 0.0003,
+              "label": "0.0003"
+            },
+            {
+              "name": 0.001,
+              "label": "0.001"
+            },
+            {
+              "name": 0.003,
+              "label": "0.003"
+            },
+            {
+              "name": 0.01,
+              "label": "0.01"
+            }
+          ],
+          "description": "The peak learning rate of the schedule, reached at the end of\nwarmup and decayed from there.  A higher rate covers more ground in\nthe same number of epochs and can step over a minimum it would\notherwise settle into; a lower rate settles more precisely and\nneeds more epochs to arrive.\n",
+          "is_dropdown": true
+        },
+        {
+          "name": "weight_decay",
+          "type": "select",
+          "label": "Weight Decay",
+          "default": 0.004,
+          "options": [
+            {
+              "name": 0,
+              "label": "0"
+            },
+            {
+              "name": 0.001,
+              "label": "0.001"
+            },
+            {
+              "name": 0.004,
+              "label": "0.004"
+            },
+            {
+              "name": 0.01,
+              "label": "0.01"
+            },
+            {
+              "name": 0.05,
+              "label": "0.05"
+            },
+            {
+              "name": 0.1,
+              "label": "0.1"
+            }
+          ],
+          "description": "The AdamW decay applied to every weight each step, which pulls the\nmodel towards smaller weights and the simpler function they\ndescribe.  Raise it when the training scores run far ahead of the\nvalidation scores, which is a model fitting its training set rather\nthan the task; lower it when both scores stay level together, which\nis a model with no capacity to spare.\n",
+          "is_dropdown": true
+        }
+      ]
+    },
+    {
+      "name": "augment",
+      "type": "group",
+      "label": "Camera Augmentation Parameters",
+      "children": [
+        {
+          "max": 100,
+          "min": 0,
+          "name": "prob",
+          "step": 10,
+          "type": "slider",
+          "label": "Augmentation Probability",
+          "default": 50,
+          "description": "Global augmentation probability (Normalized from 0 to 100).\n"
+        },
+        {
+          "max": 100,
+          "min": 0,
+          "name": "blur",
+          "step": 10,
+          "type": "slider",
+          "label": "Blur Kernel Size",
+          "default": 50,
+          "description": "A random kernel size will be selected from a range of 1 to kernel_size.\n"
+        },
+        {
+          "max": 100,
+          "min": 0,
+          "name": "solarize",
+          "step": 10,
+          "type": "slider",
+          "label": "Solarization Threshold",
+          "default": 50,
+          "description": "A random threshold will be selected from a range of 0 to 200.\n"
+        },
+        {
+          "max": 100,
+          "min": 0,
+          "name": "brightness",
+          "step": 10,
+          "type": "slider",
+          "label": "Brightness Scale",
+          "default": 50,
+          "description": "A random brightness scale will be selected from a range of 1 to 200.\n"
+        },
+        {
+          "max": 100,
+          "min": 0,
+          "name": "contrast",
+          "step": 10,
+          "type": "slider",
+          "label": "Contrast Scale",
+          "default": 50,
+          "description": "A random contrast scale will be selected from a range of 1 to 200.\n"
+        },
+        {
+          "max": 100,
+          "min": 0,
+          "name": "hue",
+          "step": 10,
+          "type": "slider",
+          "label": "Hue Shift",
+          "default": 50,
+          "description": "A random hue shift will be selected from a range of 1 to 100.\n"
+        },
+        {
+          "max": 100,
+          "min": 0,
+          "name": "saturation",
+          "step": 10,
+          "type": "slider",
+          "label": "Saturation Scale",
+          "default": 50,
+          "description": "A random saturation scale will be selected from a range of 1 to 200.\n"
+        }
+      ]
+    }
+  ],
+  "permission": "",
+  "is_hidden": false,
+  "user_launchable": true
+}

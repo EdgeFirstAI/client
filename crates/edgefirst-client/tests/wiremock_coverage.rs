@@ -1277,6 +1277,7 @@ async fn update_validation_session_sends_int_id_and_refetches() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
+#[allow(deprecated)]
 async fn trainer_schemas_parses_schema_list() {
     let server = MockServer::start().await;
 
@@ -1312,6 +1313,7 @@ async fn trainer_schemas_parses_schema_list() {
 }
 
 #[tokio::test]
+#[allow(deprecated)]
 async fn trainer_schema_parses_nested_fields() {
     let server = MockServer::start().await;
 
@@ -1477,6 +1479,7 @@ fn start_training_request() -> edgefirst_client::StartTrainingRequest {
         session_name: None,
         session_description: None,
         weights_session: None,
+        weights_artifact: None,
         params: std::collections::HashMap::new(),
         is_local: true,
         is_kubernetes: false,
@@ -1541,22 +1544,49 @@ async fn start_training_session_round_trips_group_split() {
     assert_eq!(session.session_id, Some(TrainingSessionID::from(0x9999u64)));
 }
 
-#[tokio::test]
-async fn start_training_session_resolves_latest_tag_and_default_groups() {
-    let server = MockServer::start().await;
+fn version_tag_json(serial: u64, name: &str) -> serde_json::Value {
+    json!({
+        "id": serial,
+        "dataset_id": 0x333,
+        "name": name,
+        "serial": serial,
+        "created_by": "tester",
+        "created_at": "2026-01-01T00:00:00Z",
+    })
+}
 
-    // Tags deliberately unordered: latest = highest id, not last entry.
+async fn mount_version_tags(server: &MockServer, tags: serde_json::Value) {
     Mock::given(method("POST"))
         .and(path("/api"))
         .and(body_partial_json(json!({
-            "method": "tags.list_dataset",
+            "method": "version.tag.list",
             "params": { "dataset_id": 0x333 }
         })))
-        .respond_with(ResponseTemplate::new(200).set_body_json(rpc_result(json!([
-            { "id": 1, "name": "v1", "dataset_id": 0x333 },
-            { "id": 3, "name": "v3", "dataset_id": 0x333 },
-            { "id": 2, "name": "v2", "dataset_id": 0x333 },
-        ]))))
+        .respond_with(ResponseTemplate::new(200).set_body_json(rpc_result(tags)))
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn user_managed_launch_resolves_the_latest_version_tag() {
+    let server = MockServer::start().await;
+
+    // Tags deliberately unordered: latest = highest serial, not last entry.
+    mount_version_tags(
+        &server,
+        json!([
+            version_tag_json(1, "v1"),
+            version_tag_json(3, "v3"),
+            version_tag_json(2, "v2"),
+        ]),
+    )
+    .await;
+
+    Mock::given(method("POST"))
+        .and(path("/api"))
+        .and(rpc_method_body("tags.list_dataset"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(rpc_result(json!([]))))
+        .expect(0)
         .mount(&server)
         .await;
 
@@ -1569,8 +1599,6 @@ async fn start_training_session_resolves_latest_tag_and_default_groups() {
                     "tag_name": "v3",
                     "train_group_name": "train",
                     "val_group_name": "val",
-                    // session_name is required by the server; it
-                    // defaults to the task name.
                     "session_name": "smoke-training",
                 }
             }
@@ -1593,25 +1621,57 @@ async fn start_training_session_resolves_latest_tag_and_default_groups() {
 }
 
 #[tokio::test]
-async fn start_training_session_errors_when_dataset_has_no_tags() {
+async fn user_managed_launch_uses_head_without_version_tags() {
     let server = MockServer::start().await;
+
+    mount_version_tags(&server, json!([])).await;
 
     Mock::given(method("POST"))
         .and(path("/api"))
-        .and(rpc_method_body("tags.list_dataset"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(rpc_result(json!([]))))
+        .and(body_partial_json(json!({
+            "method": "cloud.server.start",
+            "params": { "params": { "tag_name": "" } }
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(rpc_result(json!({
+            "id": 0x1234,
+        }))))
+        .expect(1)
         .mount(&server)
         .await;
 
     let client = client_for(&server.uri());
-    let err = client
+    client
         .start_training_session(start_training_request())
         .await
-        .expect_err("expected missing-tag failure");
-    assert!(
-        matches!(err, Error::InvalidParameters(ref msg) if msg.contains("tag")),
-        "expected InvalidParameters about tags, got {err:?}"
-    );
+        .expect("launch at HEAD");
+}
+
+#[tokio::test]
+async fn user_managed_launch_nests_dotted_params() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/api"))
+        .and(body_partial_json(json!({
+            "method": "cloud.server.start",
+            "params": { "params": { "params": { "trainer": { "epochs": 1 } } } }
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(rpc_result(json!({
+            "id": 0x1234,
+        }))))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client_for(&server.uri());
+    let mut req = start_training_request();
+    req.tag_name = Some("v2".into());
+    req.params
+        .insert("trainer.epochs".into(), Parameter::Integer(1));
+    client
+        .start_training_session(req)
+        .await
+        .expect("launch with nested params");
 }
 
 // ---------------------------------------------------------------------------
