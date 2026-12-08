@@ -1,0 +1,80 @@
+{
+  "name": "modelpack",
+  "job_name": "golden",
+  "env": {},
+  "metadata": {
+    "experiment_id": 32
+  },
+  "data": {
+    "session": {
+      "session_name": "golden"
+    },
+    "source_dataset": {
+      "dataset": {
+        "dataset_id": 48,
+        "project_id": 17,
+        "tag_name": "v2",
+        "annotation_set_id": 64,
+        "train_group_name": "train",
+        "val_group_name": "val"
+      }
+    },
+    "destination_experiment": {
+      "experiment_id": 32
+    },
+    "input": {
+      "size": "480x270",
+      "cameraadaptor": "rgb",
+      "tiling": false,
+      "tiling_frames_per_batch": 4,
+      "tiling_background": 15,
+      "tiling_full_frame": 10,
+      "tiling_grid": 25,
+      "tiling_native_scale": 50,
+      "tiling_scale_jitter": 1.33,
+      "tiling_min_visibility": 0.25,
+      "tiling_final_phase_epochs": 10,
+      "tiling_class_balanced": false,
+      "tiling_validation": "whole_frame",
+      "letterbox": true
+    },
+    "model": {
+      "backbone": "cspdarknet19",
+      "model_size": "nano",
+      "activation": "relu6",
+      "detection": true,
+      "segmentation": false,
+      "space_to_depth": false,
+      "fine_head": false
+    },
+    "trainer": {
+      "weights": {},
+      "train": {
+        "epochs": 50,
+        "batch_size": 16
+      }
+    },
+    "augment": {
+      "random_brightness_contrast": 50,
+      "random_hsv": 30,
+      "random_grayscale": 10,
+      "random_hflip": 50,
+      "random_vflip": 0,
+      "random_shift_scale_rotate": 25,
+      "random_mosaic": 25,
+      "mosaic_jitter": 0
+    },
+    "export": {
+      "calibration_samples": 500,
+      "opset": 13,
+      "deployment": "tiled"
+    },
+    "project_id": 16,
+    "experiment_id": 32,
+    "dataset_id": 48,
+    "annotation_set_id": 64,
+    "train_group_name": "train",
+    "val_group_name": "val",
+    "dataset_tag": "v2"
+  }
+}

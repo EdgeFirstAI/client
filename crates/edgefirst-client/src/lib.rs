@@ -55,6 +55,7 @@
 
 pub mod ade20k;
 mod api;
+mod app_schema;
 mod client;
 pub mod coco;
 mod dataset;
@@ -81,6 +82,10 @@ pub use crate::{
         StartValidationRequest, Tag, Task, TaskDataList, TaskID, TaskInfo, TrainerSchemaInfo,
         TrainingSession, TrainingSessionID, UsageSummary, ValidationSession, ValidationSessionID,
         ValidatorSchema, VersionCurrentResponse, VersionTag,
+    },
+    app_schema::{
+        App, AppParameter, AppSchema, LaunchValues, ParameterCondition, ParameterIssue,
+        TrainingLaunchPlan, nest_dotted_params,
     },
     client::{Client, Progress},
     dataset::{

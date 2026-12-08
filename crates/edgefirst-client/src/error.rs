@@ -72,6 +72,9 @@ pub enum Error {
     MissingLabel(String),
     /// Invalid parameters provided to an operation.
     InvalidParameters(String),
+    /// Launch parameters failed validation; each issue names the offending
+    /// parameter.
+    ParameterValidation(Vec<crate::ParameterIssue>),
     /// Attempted to use a feature that is not enabled.
     FeatureNotEnabled(String),
     /// Authentication token is empty or not provided.
@@ -242,6 +245,13 @@ impl std::fmt::Display for Error {
             Error::MissingAnnotations(s) => write!(f, "Missing annotations: {}", s),
             Error::MissingLabel(s) => write!(f, "Missing label: {}", s),
             Error::InvalidParameters(s) => write!(f, "Invalid parameters: {}", s),
+            Error::ParameterValidation(issues) => {
+                write!(f, "Invalid parameters:")?;
+                for issue in issues {
+                    write!(f, "\n  {issue}")?;
+                }
+                Ok(())
+            }
             Error::FeatureNotEnabled(s) => write!(f, "Feature not enabled: {}", s),
             Error::EmptyToken => write!(f, "Authentication token is empty"),
             Error::InvalidToken => write!(f, "Invalid authentication token"),
@@ -688,6 +698,24 @@ mod tests {
             label
         );
         assert!(wrapped_str.starts_with("Missing label: "));
+    }
+
+    #[test]
+    fn test_parameter_validation_lists_each_issue() {
+        let err = Error::ParameterValidation(vec![
+            crate::ParameterIssue {
+                path: "trainer.train.epochs".into(),
+                message: "must be at most 500".into(),
+            },
+            crate::ParameterIssue {
+                path: "tag_name".into(),
+                message: "tag 'nope' not found".into(),
+            },
+        ]);
+        assert_eq!(
+            err.to_string(),
+            "Invalid parameters:\n  trainer.train.epochs: must be at most 500\n  tag_name: tag 'nope' not found"
+        );
     }
 
     #[test]

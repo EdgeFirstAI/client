@@ -1,0 +1,599 @@
+{
+  "id": 100,
+  "name": "modelpack",
+  "version": "5.3.0",
+  "hash": "",
+  "type": "trainer",
+  "title": "ModelPack",
+  "author": "Au-Zone Technologies",
+  "docs": "https://doc.edgefirst.ai/latest/models/training/modelpack/",
+  "description": "Train object detection, segmentation and multi-task models for edge deployment. Creates a training session, trains on the selected dataset, and publishes ONNX and calibration artifacts back to Studio for conversion.",
+  "date": "2026-10-02T04:56:30.858632Z",
+  "runs": 22,
+  "price": 0,
+  "schema": [
+    {
+      "gpu": 1,
+      "name": "modelpack",
+      "type": "info",
+      "job-q": "example-training-queue",
+      "label": "ModelPack",
+      "vcpus": 8,
+      "memory": 30000,
+      "job-def": "arn:aws:batch:us-west-2:000000000000:job-definition/modelpack:1",
+      "job-name": "modelpack",
+      "job-type": "EC2",
+      "entrypoint": [
+        "/entrypoint.sh"
+      ]
+    },
+    {
+      "name": "session",
+      "type": "group",
+      "label": "Training Session",
+      "children": [
+        {
+          "name": "session_name",
+          "type": "text",
+          "label": "Name",
+          "description": "Optional display name for the training session.\n"
+        },
+        {
+          "name": "session_description",
+          "type": "text",
+          "label": "Description",
+          "description": "Optional description for the training session.\n",
+          "is_multi_line": true
+        }
+      ]
+    },
+    {
+      "name": "source_dataset",
+      "type": "group",
+      "label": "Source Dataset",
+      "children": [
+        {
+          "name": "dataset",
+          "type": "dataset",
+          "label": "Dataset",
+          "enable_tags_selection": true,
+          "enable_group_selection": true,
+          "enable_annotation_set_selection": true
+        }
+      ]
+    },
+    {
+      "name": "destination_experiment",
+      "type": "group",
+      "label": "Destination Experiment",
+      "children": [
+        {
+          "name": "experiment_id",
+          "type": "experiment",
+          "label": "Experiment",
+          "description": "The experiment this training session is created in. Artifacts and\ncharts are published here when training finishes.\n"
+        }
+      ]
+    },
+    {
+      "name": "input",
+      "type": "group",
+      "label": "Input",
+      "children": [
+        {
+          "name": "size",
+          "type": "select",
+          "label": "Input Resolution",
+          "default": "480x270",
+          "options": [
+            {
+              "name": "320x320",
+              "label": "320x320 (1:1)"
+            },
+            {
+              "name": "640x640",
+              "label": "640x640 (1:1)"
+            },
+            {
+              "name": "320x180",
+              "label": "320x180 (16:9)"
+            },
+            {
+              "name": "480x270",
+              "label": "480x270 (16:9)"
+            },
+            {
+              "name": "640x360",
+              "label": "640x360 (16:9)"
+            },
+            {
+              "name": "960x540",
+              "label": "960x540 (16:9)"
+            },
+            {
+              "name": "1280x720",
+              "label": "1280x720 HD (16:9)"
+            },
+            {
+              "name": "1920x1088",
+              "label": "1920x1088 FHD (16:9)"
+            },
+            {
+              "name": "2560x1440",
+              "label": "2560x1440 QHD (16:9)"
+            },
+            {
+              "name": "3840x2176",
+              "label": "3840x2176 4K UHD (16:9)"
+            },
+            {
+              "name": "640x480",
+              "label": "640x480 VGA (4:3)"
+            },
+            {
+              "name": "1024x768",
+              "label": "1024x768 XGA (4:3)"
+            },
+            {
+              "name": "2592x1944",
+              "label": "2592x1944 (4:3)"
+            }
+          ],
+          "description": "Network input resolution (width x height). Pick the resolution\nclosest to your deployment camera. Higher resolutions need\nmore GPU memory; the trainer auto-reduces batch size if it\ndoesn't fit. If Input Tiling (SAHI) is enabled below, this becomes\nthe per-tile resolution - prefer a smaller square-ish option. The\n1088 and 2176 heights are 1080 and 2160 rounded up to the network\nstride, which exporting requires; training letterboxes any size.\n",
+          "is_dropdown": true
+        },
+        {
+          "name": "cameraadaptor",
+          "type": "select",
+          "label": "Camera Adaptor",
+          "default": "rgb",
+          "options": [
+            {
+              "name": "rgb",
+              "label": "RGB"
+            },
+            {
+              "name": "bgr",
+              "label": "BGR"
+            },
+            {
+              "name": "rgba",
+              "label": "RGBA"
+            },
+            {
+              "name": "bgra",
+              "label": "BGRA"
+            },
+            {
+              "name": "grey",
+              "label": "Greyscale"
+            },
+            {
+              "name": "yuyv",
+              "label": "YUYV (YUV 4:2:2)"
+            }
+          ],
+          "description": "Target camera format for the model input. Select the format that matches\nyour deployment camera/ISP output to avoid runtime color conversions.\n",
+          "is_dropdown": true
+        },
+        {
+          "name": "tiling",
+          "type": "bool",
+          "label": "Input Tiling (SAHI)",
+          "default": false,
+          "description": "Train on native-resolution tiles of each image instead of downscaling\nthe whole image, then validate on full images. With tiling on, Input\nResolution is the tile size; prefer 640x640. Random Mosaic combines\nfour tiles at native scale; Random Shift and Scale is not used.\n"
+        },
+        {
+          "max": 16,
+          "min": 1,
+          "name": "tiling_frames_per_batch",
+          "step": 1,
+          "type": "slider",
+          "label": "Frames per Batch",
+          "default": 4,
+          "description": "Frames each training batch is drawn from; each contributes about\nbatch \u00f7 this many tiles.\n"
+        },
+        {
+          "max": 50,
+          "min": 0,
+          "name": "tiling_background",
+          "step": 5,
+          "type": "slider",
+          "label": "Background Tiles (%)",
+          "default": 15,
+          "description": "Percentage of tiles that contain no annotated object. Lower it for\ndensely annotated datasets.\n"
+        },
+        {
+          "max": 50,
+          "min": 0,
+          "name": "tiling_full_frame",
+          "step": 5,
+          "type": "slider",
+          "label": "Full-Image Tiles (%)",
+          "default": 10,
+          "description": "Percentage of tiles that show the whole image fitted into the tile,\nkeeping large objects and scene context. The remaining tiles are\nplaced around objects.\n"
+        },
+        {
+          "max": 100,
+          "min": 0,
+          "name": "tiling_grid",
+          "step": 5,
+          "type": "slider",
+          "label": "Grid-Aligned Tiles (%)",
+          "default": 25,
+          "description": "Percentage of object and background tiles taken from the deployment\ntile grid, so the model sees the tile edges it meets at inference.\n"
+        },
+        {
+          "max": 100,
+          "min": 0,
+          "name": "tiling_native_scale",
+          "step": 5,
+          "type": "slider",
+          "label": "Native-Scale Tiles (%)",
+          "default": 50,
+          "description": "Percentage of tiles cropped at exactly the deployment scale. The rest\nare zoomed within Tile Zoom Range.\n"
+        },
+        {
+          "max": 2.0,
+          "min": 1.0,
+          "name": "tiling_scale_jitter",
+          "step": 0.01,
+          "type": "slider",
+          "label": "Tile Zoom Range",
+          "default": 1.33,
+          "description": "Largest zoom applied to non-native tiles, in and out equally: 1.33\nsamples between 0.75x and 1.33x. 1.0 disables zoom.\n"
+        },
+        {
+          "max": 0.9,
+          "min": 0.05,
+          "name": "tiling_min_visibility",
+          "step": 0.05,
+          "type": "slider",
+          "label": "Minimum Visible Fraction",
+          "default": 0.25,
+          "description": "An object cut by a tile edge is kept as a target only when at least\nthis fraction of its area is inside the tile.\n"
+        },
+        {
+          "max": 50,
+          "min": 0,
+          "name": "tiling_final_phase_epochs",
+          "step": 1,
+          "type": "slider",
+          "label": "Final Native Epochs",
+          "default": 10,
+          "description": "Closing epochs trained on native-scale tiles only, with tile mosaic\noff, to match deployment. Limited to half of the epochs.\n"
+        },
+        {
+          "name": "tiling_class_balanced",
+          "type": "bool",
+          "label": "Class-Balanced Tiles",
+          "default": false,
+          "description": "Place more tiles around objects of rare classes.\n"
+        },
+        {
+          "name": "tiling_validation",
+          "type": "select",
+          "label": "Tiled Validation",
+          "default": "whole_frame",
+          "options": [
+            {
+              "name": "whole_frame",
+              "label": "Whole Image"
+            },
+            {
+              "name": "tiled",
+              "label": "Tile Grid"
+            },
+            {
+              "name": "both",
+              "label": "Both"
+            }
+          ],
+          "description": "How validation scores a tiled model on full images: the whole image\nin one pass at native resolution, the deployment tile grid with\ndetections merged, or both (slower).\n",
+          "is_dropdown": true
+        },
+        {
+          "name": "letterbox",
+          "type": "bool",
+          "label": "Letterbox Resize",
+          "default": true,
+          "description": "Aspect-preserving resize into the model input (pads instead of\nstretching). Leave on for general datasets; effectively a no-op for\nfixed-camera datasets whose frames already match the input aspect\nratio, where it can be turned off to skip padding.\n"
+        }
+      ]
+    },
+    {
+      "name": "model",
+      "type": "group",
+      "label": "Model Parameters",
+      "children": [
+        {
+          "name": "backbone",
+          "type": "select",
+          "label": "Model Backbone",
+          "default": "cspdarknet19",
+          "options": [
+            {
+              "name": "cspdarknet19",
+              "label": "CSPDarkNet19"
+            },
+            {
+              "name": "cspdarknet53",
+              "label": "CSPDarkNet53"
+            }
+          ],
+          "is_dropdown": true
+        },
+        {
+          "name": "model_size",
+          "type": "select",
+          "label": "Model Size",
+          "default": "nano",
+          "options": [
+            {
+              "name": "nano",
+              "label": "Nano"
+            },
+            {
+              "name": "small",
+              "label": "Small"
+            },
+            {
+              "name": "medium",
+              "label": "Medium"
+            },
+            {
+              "name": "large",
+              "label": "Large"
+            }
+          ],
+          "is_dropdown": true
+        },
+        {
+          "name": "activation",
+          "type": "select",
+          "label": "Activation Function",
+          "default": "relu6",
+          "options": [
+            {
+              "name": "relu",
+              "label": "ReLU"
+            },
+            {
+              "name": "relu6",
+              "label": "ReLU6"
+            },
+            {
+              "name": "silu",
+              "label": "SiLU"
+            }
+          ],
+          "is_dropdown": true
+        },
+        {
+          "name": "detection",
+          "type": "bool",
+          "label": "Object Detection",
+          "default": true,
+          "description": "Train an Object Detection Model"
+        },
+        {
+          "name": "segmentation",
+          "type": "bool",
+          "label": "Segmentation",
+          "default": false,
+          "description": "Train a Segmentation Model"
+        },
+        {
+          "name": "space_to_depth",
+          "type": "bool",
+          "label": "Focus Input",
+          "default": false,
+          "description": "Reshape the input as a 2x2 patch grid before the first\nconvolution, trading per-pixel processing for higher channel\ncount at half resolution. Often a small inference speedup on\nNPUs, with a possible accuracy cost on very small objects\nwhose features become sensitive to sub-pixel alignment.\n"
+        },
+        {
+          "name": "fine_head",
+          "type": "bool",
+          "label": "Fine Detection Head",
+          "default": false,
+          "description": "Add a stride-8 (P3) detection head so small, sub-32px objects have\nenough feature cells to localize. Recommended together with Input\nTiling. Applies to CSPDarkNet19; CSPDarkNet53 is natively 3-head, so\nit is always on there regardless of this setting.\n"
+        }
+      ],
+      "description": "Choose the model architecture and the task(s) to train.\nSelecting both Detection and Segmentation produces a multitask\nmodel with one output per task.\n"
+    },
+    {
+      "name": "trainer",
+      "type": "group",
+      "label": "Training Parameters",
+      "children": [
+        {
+          "name": "weights",
+          "type": "weights",
+          "label": "Weights",
+          "model_type": "modelpack",
+          "description": "Weights the session starts from. Default Weights initialises the\nbackbone from the pretrained preset for the selected model. A\ntraining session uses the weights published by that session instead.\nWith Enable Training off, the session exports those weights without\nretraining, at the Input Resolution and Deployment chosen on this\nform.\n",
+          "default_label": "Default Weights",
+          "artifacts_filter": [
+            ".keras"
+          ]
+        },
+        {
+          "name": "train",
+          "type": "bool",
+          "label": "Enable Training",
+          "default": true,
+          "children": [
+            {
+              "max": 500,
+              "min": 1,
+              "name": "epochs",
+              "step": 1,
+              "type": "slider",
+              "label": "Epochs",
+              "default": 50,
+              "description": "Define the number of epochs to train the model"
+            },
+            {
+              "max": 64,
+              "min": 1,
+              "name": "batch_size",
+              "step": 1,
+              "type": "slider",
+              "label": "Batch Size",
+              "default": 16,
+              "description": "Define the number of samples to process in a single training step"
+            }
+          ],
+          "description": "Train on the selected dataset. Turn off to export the selected\nWeights without retraining.\n"
+        }
+      ]
+    },
+    {
+      "name": "augment",
+      "type": "group",
+      "label": "Data Augmentation",
+      "children": [
+        {
+          "max": 100,
+          "min": 0,
+          "name": "random_brightness_contrast",
+          "step": 5,
+          "type": "slider",
+          "label": "Random Brightness and Contrast",
+          "default": 50,
+          "description": "Random brightness and contrast probability.\n"
+        },
+        {
+          "max": 100,
+          "min": 0,
+          "name": "random_hsv",
+          "step": 5,
+          "type": "slider",
+          "label": "Random HSV",
+          "default": 30,
+          "description": "Random hue, saturation, and value probability.\n"
+        },
+        {
+          "max": 100,
+          "min": 0,
+          "name": "random_grayscale",
+          "step": 5,
+          "type": "slider",
+          "label": "Random Grayscale",
+          "default": 10,
+          "description": "Random grayscale probability.\n"
+        },
+        {
+          "max": 100,
+          "min": 0,
+          "name": "random_hflip",
+          "step": 5,
+          "type": "slider",
+          "label": "Random Horizontal Flip",
+          "default": 50,
+          "description": "Random horizontal flip probability.\n"
+        },
+        {
+          "max": 100,
+          "min": 0,
+          "name": "random_vflip",
+          "step": 5,
+          "type": "slider",
+          "label": "Random Vertical Flip",
+          "default": 0,
+          "description": "Random vertical flip probability. Unlike horizontal flip, a vertical\nmirror is not generally label-preserving for ground-referenced scenes\n(e.g. \"up\" stays \"up\"), so this defaults to off. Enable it for\noverhead/aerial imagery where vertical mirroring is a valid\naugmentation.\n"
+        },
+        {
+          "max": 100,
+          "min": 0,
+          "name": "random_shift_scale_rotate",
+          "step": 5,
+          "type": "slider",
+          "label": "Random Shift and Scale",
+          "default": 25,
+          "description": "Random shift and scale probability.\n"
+        },
+        {
+          "max": 100,
+          "min": 0,
+          "name": "random_mosaic",
+          "step": 5,
+          "type": "slider",
+          "label": "Random Mosaic",
+          "default": 25,
+          "description": "Random mosaic probability. With Input Tiling, four tiles are combined\nat native scale.\n"
+        },
+        {
+          "max": 0.45,
+          "min": 0,
+          "name": "mosaic_jitter",
+          "step": 0.05,
+          "type": "slider",
+          "label": "Mosaic Center Jitter",
+          "default": 0,
+          "description": "Half-range for randomizing the center point of a mosaic tile, as a\nfraction of the tile size. 0 keeps the legacy fixed-center 2x2 mosaic\nlayout; values above 0 (up to but not including 0.5) randomly vary\nthe size of each quadrant for additional variety. Only has an effect\nwhen Random Mosaic is greater than 0.\n"
+        }
+      ]
+    },
+    {
+      "name": "export",
+      "type": "group",
+      "label": "Export Parameters",
+      "children": [
+        {
+          "max": 2000,
+          "min": 100,
+          "name": "calibration_samples",
+          "step": 100,
+          "type": "slider",
+          "label": "Calibration Samples",
+          "default": 500,
+          "description": "Number of images used to build the INT8 calibration snapshot.\n500 is a good default; very low counts can reduce quantized\naccuracy. Snapshots are cached and reused across sessions with\nmatching settings.\n"
+        },
+        {
+          "name": "opset",
+          "type": "select",
+          "label": "ONNX Opset Version",
+          "default": 13,
+          "options": [
+            {
+              "name": 11,
+              "label": "11"
+            },
+            {
+              "name": 12,
+              "label": "12"
+            },
+            {
+              "name": 13,
+              "label": "13 (Default)"
+            }
+          ],
+          "description": "ONNX opset version used for export. Stick with the default\nunless a downstream tool requires an older version.\n",
+          "is_dropdown": true
+        },
+        {
+          "name": "deployment",
+          "type": "select",
+          "label": "Deployment",
+          "default": "tiled",
+          "options": [
+            {
+              "name": "tiled",
+              "label": "Tiled"
+            },
+            {
+              "name": "whole_frame",
+              "label": "Whole frame"
+            }
+          ],
+          "description": "Applies to sessions with training off whose Weights were\ntrained with Input Tiling. Tiled exports the model with Input\nResolution as the tile for the tiling runtime; Whole frame exports it\nat Input Resolution and the runtime letterboxes each frame into it\nonce. Ignored for other sessions.\n",
+          "is_dropdown": true
+        }
+      ],
+      "description": "Artifacts published at the end of the session: a float ONNX, a\nTensorFlow SavedModel, and a calibration snapshot. The converter\nservices use these to produce INT8 quantized models for each\ntarget NPU.\n"
+    }
+  ],
+  "permission": "",
+  "is_hidden": false,
+  "user_launchable": true
+}

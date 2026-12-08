@@ -7,17 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `Client::start_training_session` (Python `Client.start_training_session`, CLI `start-training-session`) submits a Studio-managed launch as an app job, the route the web UI uses, so Studio's cloud runner schedules and runs the session. `trainer_type` names the registered app or its short name. `is_local` (CLI `--local`) selects a user-managed session, which Studio records without scheduling, for callers that run the training loop themselves and report progress and artifacts back.
+- A Studio-managed launch submits the same form payload as the web UI, with parameter groups and widget values where the UI puts them and the common ids at the root, and with the app's schema defaults filled in, so a session launched from the client matches one launched in Studio and can be cloned there. `params` takes dotted parameter paths such as `trainer.train.epochs` (CLI `--param trainer.train.epochs=100`); a group name with an object value is still accepted.
+- Every Studio-managed launch is validated against the app's schema and against Studio (experiment, dataset, annotation set, groups, tag and weights) before anything is created, and all problems are reported together as `Error::ParameterValidation` (Python `ParameterValidationError`, CLI exit code 2, which a malformed or repeated `--param` also returns). An invalid launch fails before any session or task exists. A `trainer_type` that matches no app or several apps is `Error::InvalidParameters` (Python `ValueError`).
+- With no tag given, both launch modes train against the dataset's latest version tag, or its current state when it has none. A user-managed launch (`--local`) no longer reads the legacy tag list and no longer fails on a dataset without tags.
+- With `is_local` (CLI `--local`), dotted `params` keys are nested into objects, so `trainer.epochs` is sent as `{"trainer": {"epochs": ...}}`. A key with an empty segment, or one that is also the prefix of another key, is reported as `Error::ParameterValidation`.
+- `trainer-schemas` lists the trainer apps from Studio's app list, one per line as `name: title (version)`, and `trainer-schema` prints one line per parameter with its dotted path, type and constraints.
+- `StartTrainingRequest` has a new `weights_artifact` field; struct literals must set it.
+- `SchemaField` has new public fields `show_on_false` and `extra`, and `SchemaFieldType` has new variants (`Experiment`, `Weights`, `Snapshot`, `Env`, `Selection`, `Artifacts`); struct literals and exhaustive matches must be updated.
+- `upload-dataset` warns that Studio does not store the `truncation`, `occlusion` and `tracking_id` columns from an upload and that servers holding them return them through `samples.list`, in place of warning that Studio does not store `truncation` and `occlusion`. `category_frequency` is reported in its own warning as not stored by Studio.
+
 ### Added
 
+- `Client::apps` and `Client::app` (Python `Client.apps` and `Client.app`, CLI `trainer-schemas`) list and look up the apps registered in Studio by name or short name, and `AppSchema::parameters` (CLI `trainer-schema [--json]`) lists an app's parameters as dotted paths with their types, defaults and constraints.
+- `Client::preview_training_session` (Python `Client.preview_training_session`, CLI `start-training-session --dry-run`) runs the checks of a launch and returns the request that would be submitted, with the dataset tag used and any warnings, without creating anything.
+- `StartTrainingRequest::weights_artifact` (Python `weights_artifact`, CLI `--weights-artifact`) selects the artifact of `weights_session` to start from.
+- `training-session --monitor` follows a running session's progress with a progress bar until it finishes, exiting non-zero if it fails. This is the same display `start-training-session --monitor` shows, so a detached launch can be attached to later.
+- `training-session` reports the status of the session's task and the progress, status and latest message of each of its stages.
 - `Annotation::tracking_id` and `Annotation::set_tracking_id` (Python `Annotation.tracking_id`) carry a track identifier, read from and sent as a top-level `tracking_id` key on each annotation. It is independent of `object_id`, which is unchanged. An empty, absent or non-string `tracking_id` reads as `None`, and `set_tracking_id` stores an empty string as `None`, so responses from Studio servers that do not return it parse as before.
 - Optional `tracking_id` dataset column (`String`). `samples_dataframe` (Python `Client.samples_dataframe`) writes it when at least one annotation has a tracking id, and `upload-dataset` reads it when present. `visdrone-to-arrow` still writes VID target ids to `object_id` only.
 
-### Changed
+### Deprecated
 
-- `upload-dataset` warns that Studio does not store the `truncation`, `occlusion` and `tracking_id` columns from an upload and that servers holding them return them through `samples.list`, in place of warning that Studio does not store `truncation` and `occlusion`. `category_frequency` is reported in its own warning as not stored by Studio.
+- `Client::trainer_schemas` and `Client::trainer_schema` (Python `Client.trainer_schemas` and `Client.trainer_schema`) read a list Studio no longer maintains. Use `Client::apps` and `Client::app`. The Python methods emit a `DeprecationWarning`.
 
 ### Fixed
 
+- `is_kubernetes` (CLI `--kubernetes`) is refused with an error naming it, rather than silently creating a user-managed session that never runs. No Studio server schedules a training session onto a Kubernetes runner.
+- `--monitor` follows a task until the task itself finishes, not its first finished stage. A task counts as finished once it carries an end date later than its creation date, or reports a failed, error or cancelled status.
 - Listing samples no longer fails when an annotation's `attributes` has an unexpected shape. An `attributes` value that is not an object is read as absent, a `truncation` or `occlusion` value that is not an integer from 0 to 255 (such as KITTI DontCare `-1`, a float, a string or a value above 255) is read as `None` for that key, and other keys are ignored. Before, one such annotation failed the whole `samples.list` page. `AnnotationAttributes` keeps its fields and accepts any JSON value when deserialized directly.
 - A sample whose annotations fail to parse reports the annotation's own error instead of `data did not match any variant of untagged enum AnnotationsFormat`.
 
