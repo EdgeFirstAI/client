@@ -7,8 +7,8 @@ Studio integration tests for ``Client.restore_snapshot``.
 3. Restore an MCAP snapshot limited to image topics.
 4. Restore an EdgeFirst Dataset snapshot using a custom model.
 
-The tests run only with ``TEST_SNAPSHOT_RESTORE=1`` and Studio credentials;
-otherwise the module is skipped. Fixtures are found by name in the "Unit
+The module is skipped without ``TEST_SNAPSHOT_RESTORE=1`` or when no Studio
+credentials are configured; a failed login is an error. Fixtures are found by name in the "Unit
 Testing" project, and a missing project or fixture skips the affected tests.
 ``TEST_RESTORE_TIMEOUT`` sets the seconds to wait for each restore task.
 
@@ -64,10 +64,10 @@ class TestSnapshotRestore(unittest.TestCase):
     def setUpClass(cls):
         if environ.get("TEST_SNAPSHOT_RESTORE") != "1":
             raise unittest.SkipTest("set TEST_SNAPSHOT_RESTORE=1 to run")
-        try:
-            cls.client = get_client()
-        except RuntimeError as err:
-            raise unittest.SkipTest(str(err)) from err
+        has_login = environ.get("STUDIO_USERNAME") and environ.get("STUDIO_PASSWORD")
+        if not environ.get("STUDIO_TOKEN") and not has_login:
+            raise unittest.SkipTest("no Studio credentials configured")
+        cls.client = get_client()
         projects = cls.client.projects(TEST_PROJECT_NAME)
         if not projects:
             raise unittest.SkipTest(f"Project {TEST_PROJECT_NAME!r} not found")
@@ -137,13 +137,13 @@ class TestSnapshotRestore(unittest.TestCase):
         self.wait_for_task(result.task_id)
         return result
 
-    def contents(self, dataset_id):
-        """Read the labels, annotations and sample files of a dataset."""
-        annotation_sets = self.client.annotation_sets(dataset_id)
-        self.assertGreater(len(annotation_sets), 0)
+    def contents(self, result):
+        """Read the labels of a restored dataset, the annotations of the
+        annotation set the restore used, and the sample files."""
+        dataset_id = result.dataset_id
         annotated = self.client.samples(
             dataset_id,
-            annotation_set_id=annotation_sets[0].id,
+            annotation_set_id=result.annotation_set_id,
             annotation_types=[
                 AnnotationType.Box2d,
                 AnnotationType.Box3d,
@@ -200,7 +200,7 @@ class TestSnapshotRestore(unittest.TestCase):
         )
         dataset_id = result.dataset_id
         self.assertIsNotNone(dataset_id)
-        contents = self.contents(dataset_id)
+        contents = self.contents(result)
         self.assertGreater(
             contents.image_samples,
             0,
@@ -248,7 +248,7 @@ class TestSnapshotRestore(unittest.TestCase):
             f"restore wrote to {result.dataset_id} instead of {dataset_id}",
         )
         self.assertEqual(str(result.annotation_set_id), str(annotation_set_id))
-        contents = self.contents(dataset_id)
+        contents = self.contents(result)
         self.assertGreater(
             contents.image_samples,
             0,
@@ -272,7 +272,7 @@ class TestSnapshotRestore(unittest.TestCase):
         )
         dataset_id = result.dataset_id
         self.assertIsNotNone(dataset_id)
-        contents = self.contents(dataset_id)
+        contents = self.contents(result)
         self.assertGreater(
             contents.image_samples,
             0,
@@ -308,7 +308,7 @@ class TestSnapshotRestore(unittest.TestCase):
             f"restore wrote to {result.dataset_id} instead of {dataset_id}",
         )
         self.assertEqual(str(result.annotation_set_id), str(annotation_set_id))
-        contents = self.contents(dataset_id)
+        contents = self.contents(result)
         self.assertGreater(
             contents.image_samples,
             0,

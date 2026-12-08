@@ -1105,14 +1105,15 @@ fn wait_for_snapshot_ready(
 }
 
 /// Starts a restore, registers its dataset in `cleanup` unless it is already
-/// there, then waits for the task and returns the dataset ID. `TEST_RESTORE_TIMEOUT` (seconds, default
-/// 1800) bounds the wait.
+/// there, waits for the task, and returns the dataset and annotation set IDs
+/// the restore used. `TEST_RESTORE_TIMEOUT` (seconds, default 1800) bounds the
+/// wait.
 fn restore_and_wait(
     project_id: &str,
     snapshot_id: &str,
     extra_args: &[&str],
     cleanup: &mut Vec<DatasetCleanup>,
-) -> Result<String, Box<dyn std::error::Error>> {
+) -> Result<(String, String), Box<dyn std::error::Error>> {
     let timeout = env::var("TEST_RESTORE_TIMEOUT")
         .ok()
         .and_then(|s| s.parse().ok())
@@ -1139,6 +1140,8 @@ fn restore_and_wait(
     if !cleanup.iter().any(|guard| guard.0 == dataset_id) {
         cleanup.push(DatasetCleanup(dataset_id.clone()));
     }
+    let annotation_set_id = bracketed("Annotation set: [")
+        .ok_or("Failed to parse annotation set ID from restore-snapshot output")?;
     let task_id =
         bracketed("Task: [").ok_or("Failed to parse task ID from restore-snapshot output")?;
 
@@ -1156,7 +1159,7 @@ fn restore_and_wait(
         output.contains("Task completed with status: complete"),
         "restore task did not complete: {output}"
     );
-    Ok(dataset_id)
+    Ok((dataset_id, annotation_set_id))
 }
 
 /// What a restored dataset holds, read through the library API.
@@ -1172,12 +1175,17 @@ struct DatasetContents {
     located_samples: usize,
 }
 
-/// Reads the labels, annotations and sample files of a dataset.
-fn dataset_contents(dataset_id: &str) -> Result<DatasetContents, Box<dyn std::error::Error>> {
-    use edgefirst_client::{AnnotationType, Client, DatasetID};
+/// Reads the labels of a dataset, the annotations of one of its annotation
+/// sets, and its sample files.
+fn dataset_contents(
+    dataset_id: &str,
+    annotation_set_id: &str,
+) -> Result<DatasetContents, Box<dyn std::error::Error>> {
+    use edgefirst_client::{AnnotationSetID, AnnotationType, Client, DatasetID};
 
     let client = Client::new()?.with_token_path(None)?;
     let dataset_id = DatasetID::try_from(dataset_id)?;
+    let annotation_set_id = AnnotationSetID::try_from(annotation_set_id)?;
 
     let rt = tokio::runtime::Runtime::new()?;
     rt.block_on(async {
@@ -1191,15 +1199,10 @@ fn dataset_contents(dataset_id: &str) -> Result<DatasetContents, Box<dyn std::er
             ..Default::default()
         };
 
-        let annotation_set_id = client
-            .annotation_sets(dataset_id, None)
-            .await?
-            .first()
-            .map(|set| set.id());
         let annotated = client
             .samples(
                 dataset_id,
-                annotation_set_id,
+                Some(annotation_set_id),
                 &[
                     AnnotationType::Box2d,
                     AnnotationType::Box3d,
@@ -5230,7 +5233,7 @@ fn test_snapshot_restore_with_mcap_processing() -> Result<(), Box<dyn std::error
     //                                    --autolabel person,car,truck --autodepth \
     //                                    --fps 1`
     println!("=== CASE 1: Restore with autolabel + autodepth ===");
-    let dataset_id = restore_and_wait(
+    let (dataset_id, restored_set) = restore_and_wait(
         &project_id,
         &mcap_snapshot_id,
         &[
@@ -5246,7 +5249,7 @@ fn test_snapshot_restore_with_mcap_processing() -> Result<(), Box<dyn std::error
         ],
         &mut datasets_to_cleanup,
     )?;
-    let contents = dataset_contents(&dataset_id)?;
+    let contents = dataset_contents(&dataset_id, &restored_set)?;
     for label in ["person", "car", "truck"] {
         assert!(
             contents.labels.contains(label),
@@ -5288,7 +5291,7 @@ fn test_snapshot_restore_with_mcap_processing() -> Result<(), Box<dyn std::error
         "Restore into an existing dataset with MCAP detections and preferred_topic set to /lidar/points",
         &mut datasets_to_cleanup,
     )?;
-    let dataset_id = restore_and_wait(
+    let (dataset_id, restored_set) = restore_and_wait(
         &project_id,
         &mcap_snapshot_id,
         &[
@@ -5307,7 +5310,11 @@ fn test_snapshot_restore_with_mcap_processing() -> Result<(), Box<dyn std::error
         dataset_id, target,
         "case 2: restore created dataset {dataset_id} instead of filling the requested {target}"
     );
-    let contents = dataset_contents(&dataset_id)?;
+    assert_eq!(
+        restored_set, annotation_set_id,
+        "case 2: restore used annotation set {restored_set}, not the requested {annotation_set_id}"
+    );
+    let contents = dataset_contents(&dataset_id, &restored_set)?;
     assert!(
         contents.box2d_labels.contains("person"),
         "case 2: dataset {dataset_id} has no 2D boxes labelled 'person' from the MCAP detections; \
@@ -5326,7 +5333,7 @@ fn test_snapshot_restore_with_mcap_processing() -> Result<(), Box<dyn std::error
     //                                    --topics camera_jpeg,camera_h264 \
     //                                    --fps 1`
     println!("=== CASE 3: Restore into a new dataset with only image topics ===");
-    let dataset_id = restore_and_wait(
+    let (dataset_id, restored_set) = restore_and_wait(
         &project_id,
         &mcap_snapshot_id,
         &[
@@ -5341,7 +5348,7 @@ fn test_snapshot_restore_with_mcap_processing() -> Result<(), Box<dyn std::error
         ],
         &mut datasets_to_cleanup,
     )?;
-    let contents = dataset_contents(&dataset_id)?;
+    let contents = dataset_contents(&dataset_id, &restored_set)?;
     assert!(
         contents.image_samples > 0,
         "case 3: dataset {dataset_id} has no samples with an image file"
@@ -5382,7 +5389,7 @@ fn test_snapshot_restore_with_mcap_processing() -> Result<(), Box<dyn std::error
             "Restore into an existing dataset with custom model detections trained on Coffee Cup",
             &mut datasets_to_cleanup,
         )?;
-        let dataset_id = restore_and_wait(
+        let (dataset_id, restored_set) = restore_and_wait(
             &project_id,
             &zip_arrow_snapshot_id,
             &[
@@ -5401,7 +5408,11 @@ fn test_snapshot_restore_with_mcap_processing() -> Result<(), Box<dyn std::error
             dataset_id, target,
             "case 4: restore created dataset {dataset_id} instead of filling the requested {target}"
         );
-        let contents = dataset_contents(&dataset_id)?;
+        assert_eq!(
+            restored_set, annotation_set_id,
+            "case 4: restore used annotation set {restored_set}, not the requested {annotation_set_id}"
+        );
+        let contents = dataset_contents(&dataset_id, &restored_set)?;
         assert!(
             contents.box2d_labels.contains("coffeecup"),
             "case 4: dataset {dataset_id} has no 2D boxes labelled 'coffeecup' from the custom model; \

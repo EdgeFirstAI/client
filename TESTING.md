@@ -267,9 +267,9 @@ SKIP_CLEANUP=1 venv/bin/python -m unittest test.test_versioning -v
 
 ### 3.5 Snapshot Restore Tests
 
-`test/test_snapshot_restore.py` and `test_snapshot_restore_with_mcap_processing` in `crates/edgefirst-cli/tests/cli.rs` restore snapshots into the test project (AGTG with auto-depth, a preferred topic, image topics only, and a custom model). They are opt-in: the Python tests are skipped unless `TEST_SNAPSHOT_RESTORE=1` is set, and the Rust test is `#[ignore]` and runs only with `--ignored` (or nextest `--run-ignored`). The Studio workflow runs both when it is dispatched with `include_ignored`. Without Studio credentials the Python tests are skipped.
+`test/test_snapshot_restore.py` and `test_snapshot_restore_with_mcap_processing` in `crates/edgefirst-cli/tests/cli.rs` restore snapshots into the test project (AGTG with auto-depth, a preferred topic, image topics only, and a custom model). They are opt-in: the Python tests are skipped unless `TEST_SNAPSHOT_RESTORE=1` is set, and the Rust test is `#[ignore]` and runs only with `--ignored` (or nextest `--run-ignored`). The Studio workflow runs both when it is dispatched with `include_ignored`. With no Studio credentials configured the Python tests are skipped; a failed login is an error.
 
-The fixtures are constants in the tests and are found by name in the `Unit Testing` project. A missing project or fixture skips the affected tests; the Rust test prints a `::warning` line and passes, and skips only the custom-model case when the training session is missing:
+The fixtures are constants in the tests and are found by name in the `Unit Testing` project. A missing project or fixture skips the affected Python tests. The Rust test prints a skip message in the test output and passes, or skips only the custom-model case when the training session is missing; nextest shows it as passed and the message does not appear as a CI annotation:
 
 | Fixture | Name |
 |---|---|
