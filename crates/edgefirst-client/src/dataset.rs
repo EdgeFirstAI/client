@@ -6867,6 +6867,38 @@ mod versioning_deser_tests {
                 .unwrap_err()
                 .to_string();
             assert!(!err.contains("untagged"), "{err}");
+            assert!(err.contains("expected struct Box2d"), "{err}");
+        }
+
+        #[test]
+        fn samples_list_page_reports_the_bad_element_of_a_map_form_annotation_list() {
+            let page = r#"{
+                "samples": [{
+                    "id": 1,
+                    "annotations": {"box2d": [{"label_name": "car", "box2d": "not a box"}]}
+                }],
+                "continue_token": null
+            }"#;
+            let err = serde_json::from_str::<crate::api::SamplesListResult>(page)
+                .unwrap_err()
+                .to_string();
+            assert!(!err.contains("untagged"), "{err}");
+            assert!(err.contains("expected struct Box2d"), "{err}");
+        }
+
+        #[test]
+        fn samples_list_page_names_the_accepted_annotation_shapes() {
+            let page = r#"{
+                "samples": [{"id": 1, "annotations": "x"}],
+                "continue_token": null
+            }"#;
+            let err = serde_json::from_str::<crate::api::SamplesListResult>(page)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains("an array of annotations, a map of annotation arrays, or null"),
+                "{err}"
+            );
         }
 
         #[cfg(feature = "polars")]
