@@ -1003,8 +1003,9 @@ impl Snapshot {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RestoreDestination {
-    /// A new dataset in the project. `name: None` names it after the snapshot
-    /// file; `description: None` uses `Restored from snapshot on <date>`.
+    /// A new dataset in the project. A `None` or empty `name` names it after
+    /// the snapshot file; a `None` or empty `description` uses
+    /// `Restored from snapshot on <date>`.
     NewDataset {
         /// Name of the new dataset.
         name: Option<String>,
@@ -1086,8 +1087,9 @@ pub struct SnapshotRestoreOptions {
     /// topic path.
     pub topics: Vec<String>,
     /// MCAP topic path that drives the output, for example `/camera/h264`:
-    /// one sample is written per kept message on it. `None` picks the H.264
-    /// topic, then the JPEG topic, then the topic with the most messages.
+    /// one sample is written per kept message on it. `None` or an empty string
+    /// picks the H.264 topic, then the JPEG topic, then the topic with the
+    /// most messages.
     pub preferred_topic: Option<String>,
     /// Frames per second to import. `None` or `Some(0)` imports at the FPS
     /// recorded in the MCAP.
@@ -1120,7 +1122,8 @@ impl SnapshotRestoreOptions {
         self
     }
 
-    /// Sets the MCAP topic path that drives the output.
+    /// Sets the MCAP topic path that drives the output; an empty string is the
+    /// same as not setting it.
     pub fn with_preferred_topic(mut self, topic: impl Into<String>) -> Self {
         self.preferred_topic = Some(topic.into());
         self
@@ -1158,9 +1161,6 @@ impl SnapshotRestoreOptions {
                 )));
             }
         }
-        if self.preferred_topic.as_deref() == Some("") {
-            return invalid("the preferred topic is empty");
-        }
         match &self.annotations {
             RestoreAnnotations::Coco(labels) if labels.is_empty() => {
                 return invalid("COCO auto-annotation needs at least one label");
@@ -1172,14 +1172,6 @@ impl SnapshotRestoreOptions {
                 return invalid("the model artifact name is empty");
             }
             _ => {}
-        }
-        if let RestoreDestination::NewDataset { name, description } = &self.destination {
-            if name.as_deref() == Some("") {
-                return invalid("the dataset name is empty");
-            }
-            if description.as_deref() == Some("") {
-                return invalid("the dataset description is empty");
-            }
         }
         Ok(())
     }
@@ -1224,10 +1216,11 @@ impl<'a> SnapshotRestore<'a> {
         snapshot_id: SnapshotID,
         options: &'a SnapshotRestoreOptions,
     ) -> Self {
+        let non_empty = |value: &'a Option<String>| value.as_deref().filter(|v| !v.is_empty());
         let (dataset_id, annotation_set_id, dataset_name, dataset_description) =
             match &options.destination {
                 RestoreDestination::NewDataset { name, description } => {
-                    (None, None, name.as_deref(), description.as_deref())
+                    (None, None, non_empty(name), non_empty(description))
                 }
                 RestoreDestination::ExistingDataset {
                     dataset_id,
@@ -1247,7 +1240,7 @@ impl<'a> SnapshotRestore<'a> {
             snapshot_id,
             fps: options.fps.filter(|&fps| fps > 0),
             topics: &options.topics,
-            preferred_topic: options.preferred_topic.as_deref(),
+            preferred_topic: non_empty(&options.preferred_topic),
             autolabel,
             train_session_id,
             artifact,

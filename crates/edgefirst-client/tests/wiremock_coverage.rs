@@ -5294,6 +5294,7 @@ async fn set_samples_group_reports_unsupported_server() {
         "{err:?}"
     );
 }
+
 // ---------------------------------------------------------------------------
 // snapshots.restore
 // ---------------------------------------------------------------------------
@@ -5509,6 +5510,29 @@ async fn restore_snapshot_fps_zero_imports_at_the_recorded_rate() {
 }
 
 #[tokio::test]
+async fn restore_snapshot_treats_empty_name_description_and_preferred_topic_as_unset() {
+    let server = MockServer::start().await;
+    mock_restore(&server, 1).await;
+    let client = client_for(&server.uri());
+
+    let options = SnapshotRestoreOptions::new()
+        .with_destination(RestoreDestination::NewDataset {
+            name: Some(String::new()),
+            description: Some(String::new()),
+        })
+        .with_preferred_topic("");
+    restore_with(&client, &options)
+        .await
+        .expect("snapshots.restore");
+
+    let params = restore_params(&server).await;
+    assert_eq!(
+        serde_json::Value::Object(params),
+        json!({ "project_id": 1, "snapshot_id": 0x10, "depth_gen": false })
+    );
+}
+
+#[tokio::test]
 async fn restore_snapshot_rejects_invalid_options_before_any_request() {
     let cases: Vec<(&str, SnapshotRestoreOptions)> = vec![
         (
@@ -5530,30 +5554,12 @@ async fn restore_snapshot_rejects_invalid_options_before_any_request() {
             }),
         ),
         (
-            "empty dataset name",
-            SnapshotRestoreOptions::new().with_destination(RestoreDestination::NewDataset {
-                name: Some(String::new()),
-                description: None,
-            }),
-        ),
-        (
-            "empty dataset description",
-            SnapshotRestoreOptions::new().with_destination(RestoreDestination::NewDataset {
-                name: None,
-                description: Some(String::new()),
-            }),
-        ),
-        (
             "empty topic kind",
             SnapshotRestoreOptions::new().with_topics(["camera_jpeg", ""]),
         ),
         (
             "topic path instead of kind",
             SnapshotRestoreOptions::new().with_topics(["/camera/h264"]),
-        ),
-        (
-            "empty preferred topic",
-            SnapshotRestoreOptions::new().with_preferred_topic(""),
         ),
     ];
 

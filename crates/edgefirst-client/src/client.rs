@@ -5660,7 +5660,7 @@ impl Client {
     /// training session's ONNX model, generate depth maps, and select the
     /// topic kinds, driving topic and FPS; see [`SnapshotRestoreOptions`].
     ///
-    /// Servers before Studio 4.7.2 ignore `preferred_topic` and
+    /// Servers before Studio 4.7.2 ignore `topics`, `preferred_topic` and
     /// [`RestoreAnnotations::Model`], and import at 1 FPS when `fps` is `None`
     /// or 0.
     ///
@@ -5677,12 +5677,10 @@ impl Client {
     /// # Errors
     ///
     /// * [`Error::InvalidParameters`], before any request, if a topic kind is
-    ///   empty or contains `/`, `preferred_topic` is empty, a
-    ///   [`RestoreAnnotations::Coco`] label list or label is empty, a
-    ///   [`RestoreAnnotations::Model`] artifact is empty, a
-    ///   [`RestoreDestination::NewDataset`] name or description is
-    ///   `Some("")`, or the [`RestoreDestination::ExistingDataset`] annotation
-    ///   set is not an annotation set of its dataset.
+    ///   empty or contains `/`, a [`RestoreAnnotations::Coco`] label list or
+    ///   label is empty, a [`RestoreAnnotations::Model`] artifact is empty, or
+    ///   the [`RestoreDestination::ExistingDataset`] annotation set is not an
+    ///   annotation set of its dataset.
     /// * [`Error::PermissionDenied`] if the user may not write datasets in the
     ///   project.
     /// * [`Error::RpcError`] if the server rejects the restore, for example

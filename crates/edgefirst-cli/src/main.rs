@@ -765,7 +765,7 @@ enum Command {
         /// MCAP topic path that drives the output, one sample per kept message,
         /// for example /camera/h264 (default: the H.264 topic, then the JPEG
         /// topic, then the topic with the most messages)
-        #[clap(long, value_parser = NonEmptyStringValueParser::new())]
+        #[clap(long)]
         preferred_topic: Option<String>,
 
         /// Frames per second to import (default: the FPS recorded in the MCAP;
@@ -785,7 +785,8 @@ enum Command {
         model_session: Option<String>,
 
         /// ONNX artifact of --model-session to annotate with (see
-        /// training-session --artifacts); requires --model-session
+        /// training-session --artifacts); requires --model-session, cannot be
+        /// combined with --autolabel
         #[clap(
             long,
             requires = "model_session",
@@ -809,19 +810,11 @@ enum Command {
 
         /// Name for a new dataset (default: the snapshot file name); cannot be
         /// combined with --dataset-id
-        #[clap(
-            long,
-            conflicts_with = "dataset_id",
-            value_parser = NonEmptyStringValueParser::new()
-        )]
+        #[clap(long, conflicts_with = "dataset_id")]
         dataset_name: Option<String>,
 
         /// Description for a new dataset; cannot be combined with --dataset-id
-        #[clap(
-            long,
-            conflicts_with = "dataset_id",
-            value_parser = NonEmptyStringValueParser::new()
-        )]
+        #[clap(long, conflicts_with = "dataset_id")]
         dataset_description: Option<String>,
 
         /// Monitor the restore task progress until completion
@@ -5507,6 +5500,7 @@ struct RestoreSnapshotParams {
 }
 
 fn restore_options(params: &RestoreSnapshotParams) -> Result<SnapshotRestoreOptions, Error> {
+    let non_empty = |value: &Option<String>| value.clone().filter(|v| !v.is_empty());
     let destination = match params.dataset_id.as_deref() {
         Some(dataset_id) => RestoreDestination::ExistingDataset {
             dataset_id: DatasetID::try_from(dataset_id)?,
@@ -5517,8 +5511,8 @@ fn restore_options(params: &RestoreSnapshotParams) -> Result<SnapshotRestoreOpti
                 .transpose()?,
         },
         None => RestoreDestination::NewDataset {
-            name: params.dataset_name.clone(),
-            description: params.dataset_description.clone(),
+            name: non_empty(&params.dataset_name),
+            description: non_empty(&params.dataset_description),
         },
     };
     let annotations = match (
@@ -5542,7 +5536,7 @@ fn restore_options(params: &RestoreSnapshotParams) -> Result<SnapshotRestoreOpti
         .with_topics(params.topics.iter().cloned())
         .with_annotations(annotations)
         .with_autodepth(params.autodepth);
-    if let Some(topic) = params.preferred_topic.as_deref() {
+    if let Some(topic) = non_empty(&params.preferred_topic) {
         options = options.with_preferred_topic(topic);
     }
     if let Some(fps) = params.fps {
@@ -10204,15 +10198,20 @@ mod tests {
             ]));
 
             for empty in [
-                &["--preferred-topic", ""][..],
-                &["--model-session", "t-1", "--model-artifact", ""],
-                &["--dataset-name", ""],
-                &["--dataset-description", ""],
+                &["--model-session", "t-1", "--model-artifact", ""][..],
                 &["--autolabel", "person,"],
                 &["--topics", ""],
             ] {
                 assert!(!accepts(empty), "{empty:?}");
             }
+            assert!(accepts(&[
+                "--preferred-topic",
+                "",
+                "--dataset-name",
+                "",
+                "--dataset-description",
+                ""
+            ]));
             assert!(accepts(&["--fps", "0"]));
             assert!(!accepts(&["--fps", "-1"]));
         }
@@ -10220,6 +10219,12 @@ mod tests {
         #[test]
         fn restore_snapshot_maps_flags_onto_options() {
             let mut params = restore_params();
+            let options = restore_options(&params).unwrap();
+            assert_eq!(options, SnapshotRestoreOptions::default());
+
+            params.preferred_topic = Some(String::new());
+            params.dataset_name = Some(String::new());
+            params.dataset_description = Some(String::new());
             let options = restore_options(&params).unwrap();
             assert_eq!(options, SnapshotRestoreOptions::default());
 

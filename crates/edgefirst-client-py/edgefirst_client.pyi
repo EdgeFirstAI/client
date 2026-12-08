@@ -5284,7 +5284,9 @@ class Snapshot:
 
         Requires an embedded client reference (snapshots returned by the
         client methods automatically have one). Takes the same arguments as
-        :meth:`Client.restore_snapshot` without ``snapshot_id``.
+        :meth:`Client.restore_snapshot` without ``snapshot_id``. Studio
+        servers before 4.7.2 ignore ``topics``, ``preferred_topic``,
+        ``model_session`` and ``model_artifact``.
 
         Args:
             project_id: The project to restore into (ProjectID or string like
@@ -5298,9 +5300,11 @@ class Snapshot:
                 imports the annotations stored in the snapshot.
             autodepth: Whether to generate depth maps (Maivin/Raivin cameras
                 only).
-            dataset_name: Name for a new dataset (default: the snapshot file
-                name). Cannot be combined with ``dataset_id``.
-            dataset_description: Description for a new dataset. Cannot be
+            dataset_name: Name for a new dataset. None or empty names it
+                after the snapshot file. A non-empty name cannot be combined
+                with ``dataset_id``.
+            dataset_description: Description for a new dataset. None or empty
+                uses the server's default. A non-empty description cannot be
                 combined with ``dataset_id``.
             dataset_id: Existing dataset to import into (default: a new
                 dataset).
@@ -5308,9 +5312,9 @@ class Snapshot:
                 (default: a new annotation set named "annotations"). Requires
                 ``dataset_id``.
             preferred_topic: MCAP topic path that drives the output, one sample
-                per kept message, for example ``"/camera/h264"`` (default: the
-                H.264 topic, then the JPEG topic, then the topic with the most
-                messages). The restore task fails with
+                per kept message, for example ``"/camera/h264"``. None or empty
+                picks the H.264 topic, then the JPEG topic, then the topic with
+                the most messages. The restore task fails with
                 ``PreferredTopicNotFound`` if the topic is not in the MCAP.
             fps: Frames per second to import. None or 0 imports at the FPS
                 recorded in the MCAP; Studio servers before 4.7.2 import at 1
@@ -5326,9 +5330,9 @@ class Snapshot:
             annotation set and restore task.
 
         Raises:
-            ValueError: For a malformed ID, an empty label, artifact, name,
-                description or preferred topic, a topic path in ``topics``,
-                a negative ``fps``, an annotation set that is not in
+            ValueError: For a malformed ID, an empty COCO label or model
+                artifact, an empty entry or a topic path in ``topics``, a
+                negative ``fps``, an annotation set that is not in
                 ``dataset_id``, or a combination of options described above
                 as not allowed. No restore is requested.
             TypeError: For an ID that is not a str, an int or an ID object.
@@ -8457,7 +8461,8 @@ class Client:
 
         The arguments up to ``dataset_description`` keep their positions; the
         others are keyword-only. Studio servers before 4.7.2 ignore
-        ``preferred_topic``, ``model_session`` and ``model_artifact``.
+        ``topics``, ``preferred_topic``, ``model_session`` and
+        ``model_artifact``.
 
         Args:
             project_id (ProjectUID): The project to restore into.
@@ -8471,9 +8476,11 @@ class Client:
                 imports the annotations stored in the snapshot.
             autodepth: Whether to generate depth maps (Maivin/Raivin cameras
                 only).
-            dataset_name: Name for a new dataset (default: the snapshot file
-                name). Cannot be combined with ``dataset_id``.
-            dataset_description: Description for a new dataset. Cannot be
+            dataset_name: Name for a new dataset. None or empty names it
+                after the snapshot file. A non-empty name cannot be combined
+                with ``dataset_id``.
+            dataset_description: Description for a new dataset. None or empty
+                uses the server's default. A non-empty description cannot be
                 combined with ``dataset_id``.
             dataset_id: Existing dataset to import into (default: a new
                 dataset).
@@ -8481,9 +8488,9 @@ class Client:
                 (default: a new annotation set named "annotations"). Requires
                 ``dataset_id``.
             preferred_topic: MCAP topic path that drives the output, one sample
-                per kept message, for example ``"/camera/h264"`` (default: the
-                H.264 topic, then the JPEG topic, then the topic with the most
-                messages). The restore task fails with
+                per kept message, for example ``"/camera/h264"``. None or empty
+                picks the H.264 topic, then the JPEG topic, then the topic with
+                the most messages. The restore task fails with
                 ``PreferredTopicNotFound`` if the topic is not in the MCAP.
             fps: Frames per second to import. None or 0 imports at the FPS
                 recorded in the MCAP; Studio servers before 4.7.2 import at 1
@@ -8499,9 +8506,9 @@ class Client:
             annotation set and restore task.
 
         Raises:
-            ValueError: For a malformed ID, an empty label, artifact, name,
-                description or preferred topic, a topic path in ``topics``,
-                a negative ``fps``, an annotation set that is not in
+            ValueError: For a malformed ID, an empty COCO label or model
+                artifact, an empty entry or a topic path in ``topics``, a
+                negative ``fps``, an annotation set that is not in
                 ``dataset_id``, or a combination of options described above
                 as not allowed. No restore is requested.
             TypeError: For an ID that is not a str, an int or an ID object.

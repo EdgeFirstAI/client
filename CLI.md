@@ -1021,7 +1021,7 @@ Restore a snapshot to a dataset in a project. Supports MCAP uploads with optiona
 :   Topic kinds to import (comma-separated): `camera_jpeg`, `camera_h264`, `radar_pcd`, `radar_cube`, `lidar_pcd`, `lidar_depth_map`, `lidar_reflect_map`, `pose`, `location`. Defaults to every kind. A kind is not an MCAP topic path; a value containing `/` is rejected.
 
 **\--preferred-topic** *PREFERRED_TOPIC*
-:   MCAP topic path that drives the output, for example `/camera/h264`. One sample is written for each kept message on this topic, and the nearest messages from the other topics (radar, lidar, IMU, GPS, boxes) are attached to it. The FPS setting decimates this topic only. Defaults to the H.264 topic, then the JPEG topic, then the topic with the most messages. The restore task fails with `PreferredTopicNotFound` if the topic is not in the MCAP.
+:   MCAP topic path that drives the output, for example `/camera/h264`. One sample is written for each kept message on this topic, and the nearest messages from the other topics (radar, lidar, IMU, GPS, boxes) are attached to it. The FPS setting decimates this topic only. Defaults to the H.264 topic, then the JPEG topic, then the topic with the most messages; an empty value is the same as omitting the option. The restore task fails with `PreferredTopicNotFound` if the topic is not in the MCAP.
 
 **\--fps** *FPS*
 :   Frames per second to import. Defaults to the FPS recorded in the MCAP; `0` also selects it. Studio servers before 4.7.2 import at 1 FPS unless an FPS above 0 is given.
@@ -1045,15 +1045,15 @@ Restore a snapshot to a dataset in a project. Supports MCAP uploads with optiona
 :   Annotation set of **\--dataset-id** to import into (format: **as-xxx**). Requires **\--dataset-id**, and must belong to it. Defaults to a new annotation set named `annotations` in the dataset.
 
 **\--dataset-name** *DATASET_NAME*
-:   Name for a new dataset. Defaults to the snapshot file name. Cannot be combined with **\--dataset-id**.
+:   Name for a new dataset. Defaults to the snapshot file name; an empty value is the same as omitting the option. Cannot be combined with **\--dataset-id**.
 
 **\--dataset-description** *DATASET_DESCRIPTION*
-:   Description for a new dataset. Cannot be combined with **\--dataset-id**.
+:   Description for a new dataset; an empty value is the same as omitting the option. Cannot be combined with **\--dataset-id**.
 
 **\--monitor**
 :   Monitor the restore task progress until completion.
 
-**\--preferred-topic**, **\--model-session** and **\--model-artifact** need Studio server 4.7.2 or later; earlier servers ignore them.
+**\--topics**, **\--preferred-topic**, **\--model-session** and **\--model-artifact** need Studio server 4.7.2 or later; earlier servers ignore them.
 
 **Example:**
 

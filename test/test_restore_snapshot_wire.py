@@ -192,6 +192,32 @@ class TestRestoreSnapshotWire(unittest.TestCase):
             },
         )
 
+    def test_positional_call_from_2_22_with_empty_strings(self):
+        self.client.restore_snapshot("p-1", "ss-10", [], [], False, "", "")
+        self.assertEqual(
+            self.restore_params(),
+            {"project_id": 1, "snapshot_id": 0x10, "depth_gen": False},
+        )
+
+    def test_empty_strings_are_unset(self):
+        self.client.restore_snapshot(
+            "p-1",
+            "ss-10",
+            dataset_name="",
+            dataset_description="",
+            dataset_id="ds-20",
+            preferred_topic="",
+        )
+        self.assertEqual(
+            self.restore_params(),
+            {
+                "project_id": 1,
+                "snapshot_id": 0x10,
+                "depth_gen": False,
+                "dataset_id": 0x20,
+            },
+        )
+
     def test_positional_call_from_2_22_with_empty_lists(self):
         self.client.restore_snapshot("p-1", "ss-10", [], [], False)
         self.assertEqual(
@@ -262,9 +288,7 @@ class TestRestoreSnapshotWire(unittest.TestCase):
             "negative fps": {"fps": -1},
             "empty COCO label": {"autolabel": ["person", ""]},
             "empty artifact": {"model_session": "t-40", "model_artifact": ""},
-            "empty dataset name": {"dataset_name": ""},
             "topic path": {"topics": ["/camera/h264"]},
-            "empty preferred topic": {"preferred_topic": ""},
             "annotation set of another dataset": {
                 "dataset_id": "ds-20",
                 "annotation_set_id": "as-31",
