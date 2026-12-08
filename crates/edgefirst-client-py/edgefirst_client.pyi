@@ -3671,6 +3671,26 @@ class TaskInfo:
         ...
 
     @property
+    def message(self) -> Optional[str]:
+        """
+        Returns the task-level message reported by the server, if any.
+
+        Returns:
+            Optional[str]: The task message or None.
+        """
+        ...
+
+    @property
+    def error_messages(self) -> List[str]:
+        """
+        Returns the error messages the task reported.
+
+        Returns:
+            List[str]: The error messages; empty when none.
+        """
+        ...
+
+    @property
     def stages(self) -> Dict[str, Stage]:
         """
         Returns the stages of the task.
@@ -5246,62 +5266,89 @@ class Snapshot:
     def restore(
         self,
         project_id: Union[ProjectID, str],
-        topics: List[str] = [],
-        preferred_topic: Optional[str] = None,
-        fps: Optional[int] = 1,
-        autolabel: List[str] = [],
-        train_session_id: Optional[TrainingSessionUID] = None,
-        model_artifact: Optional[str] = None,
+        topics: Optional[List[str]] = None,
+        autolabel: Optional[List[str]] = None,
         autodepth: bool = False,
-        dataset_id: Optional[DatasetUID] = None,
-        annotation_set_id: Optional[AnnotationSetUID] = None,
         dataset_name: Optional[str] = None,
         dataset_description: Optional[str] = None,
+        *,
+        dataset_id: Optional[DatasetUID] = None,
+        annotation_set_id: Optional[AnnotationSetUID] = None,
+        preferred_topic: Optional[str] = None,
+        fps: Optional[int] = None,
+        model_session: Optional[TrainingSessionUID] = None,
+        model_artifact: Optional[str] = None,
     ) -> SnapshotRestoreResult:
         """
-        Restore this snapshot into a new dataset.
+        Restore this snapshot into a dataset of the project.
 
         Requires an embedded client reference (snapshots returned by the
-        client methods automatically have one).
+        client methods automatically have one). Takes the same arguments as
+        :meth:`Client.restore_snapshot` without ``snapshot_id``.
 
         Args:
-            project_id: The project ID to restore into
-                (ProjectID or string like ``"proj-xxx"``).
-            topics: List of MCAP topics to include in the restored dataset
-                (empty = all topics).
-            preferred_topic: Optional MCAP topic to use as the main image
-                topic (auto-selected when not provided).
-            fps: MCAP FPS to import. Defaults to 1; pass ``None`` to use the
-                FPS recorded in the MCAP.
-            autolabel: List of autolabel pipeline names to run.
-                Pass an empty list to skip autolabeling.
-            train_session_id: Optional training session whose model
-                auto-annotates the import. Requires ``model_artifact`` and
-                takes precedence over ``autolabel``.
-            model_artifact: ONNX artifact name of ``train_session_id``.
-            autodepth: Whether to run the autodepth pipeline.
-            dataset_id: Optional existing dataset to import into instead of
-                creating a new one.
-            annotation_set_id: Optional existing annotation set to import
-                into; the server creates one when not provided.
-            dataset_name: Optional name for the created dataset.
-            dataset_description: Optional description for the created dataset.
+            project_id: The project to restore into (ProjectID or string like
+                ``"p-xxx"``).
+            topics: Topic kinds to import: ``camera_jpeg``, ``camera_h264``,
+                ``radar_pcd``, ``radar_cube``, ``lidar_pcd``,
+                ``lidar_depth_map``, ``lidar_reflect_map``, ``pose``,
+                ``location``. None or empty imports every kind. A kind is not
+                an MCAP topic path.
+            autolabel: COCO class labels to auto-annotate. None or empty
+                imports the annotations stored in the snapshot.
+            autodepth: Whether to generate depth maps (Maivin/Raivin cameras
+                only).
+            dataset_name: Name for a new dataset (default: the snapshot file
+                name). Cannot be combined with ``dataset_id``.
+            dataset_description: Description for a new dataset. Cannot be
+                combined with ``dataset_id``.
+            dataset_id: Existing dataset to import into (default: a new
+                dataset).
+            annotation_set_id: Annotation set of ``dataset_id`` to import into
+                (default: a new annotation set named "annotations"). Requires
+                ``dataset_id``.
+            preferred_topic: MCAP topic path that drives the output, one sample
+                per kept message, for example ``"/camera/h264"`` (default: the
+                H.264 topic, then the JPEG topic, then the topic with the most
+                messages). The restore task fails with
+                ``PreferredTopicNotFound`` if the topic is not in the MCAP.
+            fps: Frames per second to import. None or 0 imports at the FPS
+                recorded in the MCAP; Studio servers before 4.7.2 import at 1
+                FPS unless an FPS above 0 is given.
+            model_session: Training session whose ONNX model auto-annotates
+                the import. Requires ``model_artifact``; cannot be combined
+                with ``autolabel``.
+            model_artifact: ONNX artifact of ``model_session``, for example
+                ``"model.fp32.onnx"``. Requires ``model_session``.
 
         Returns:
-            :class:`SnapshotRestoreResult` with the new dataset and task IDs.
+            :class:`SnapshotRestoreResult` with the destination dataset,
+            annotation set and restore task.
 
         Raises:
-            TypeError: If snapshot has no client reference.
-                Use ``client.restore_snapshot(project_id, snapshot.id, ...)``
+            ValueError: For a malformed ID, an empty label, artifact, name,
+                description or preferred topic, a topic path in ``topics``,
+                a negative ``fps``, an annotation set that is not in
+                ``dataset_id``, or a combination of options described above
+                as not allowed. No restore is requested.
+            TypeError: For an ID that is not a str, an int or an ID object.
+            TypeError: If the snapshot has no client reference. Use
+                ``client.restore_snapshot(project_id, snapshot.id, ...)``
                 instead.
+            RuntimeError: If the server rejects the restore, for example when
+                the snapshot does not exist.
 
         Example:
             >>> result = snapshot.restore(
-            ...     project_id="proj-abc123",
-            ...     topics=["/camera/image"],
-            ...     autolabel=[],
-            ...     autodepth=False,
+            ...     "p-abc123",
+            ...     autolabel=["person", "car"],
             ...     dataset_name="Restored Dataset",
+            ... )
+            >>> result = snapshot.restore(
+            ...     "p-abc123",
+            ...     dataset_id="ds-12",
+            ...     annotation_set_id="as-34",
+            ...     fps=2,
             ... )
         """
         ...
@@ -8384,70 +8431,103 @@ class Client:
         self,
         project_id: ProjectUID,
         snapshot_id: SnapshotUID,
-        topics: List[str] = [],
-        preferred_topic: Optional[str] = None,
-        fps: Optional[int] = 1,
-        autolabel: List[str] = [],
-        train_session_id: Optional[TrainingSessionUID] = None,
-        model_artifact: Optional[str] = None,
+        topics: Optional[List[str]] = None,
+        autolabel: Optional[List[str]] = None,
         autodepth: bool = False,
-        dataset_id: Optional[DatasetUID] = None,
-        annotation_set_id: Optional[AnnotationSetUID] = None,
         dataset_name: Optional[str] = None,
         dataset_description: Optional[str] = None,
+        *,
+        dataset_id: Optional[DatasetUID] = None,
+        annotation_set_id: Optional[AnnotationSetUID] = None,
+        preferred_topic: Optional[str] = None,
+        fps: Optional[int] = None,
+        model_session: Optional[TrainingSessionUID] = None,
+        model_artifact: Optional[str] = None,
     ) -> "SnapshotRestoreResult":
         """
-        Restore a snapshot to a dataset in EdgeFirst Studio with optional AGTG.
+        Restore a snapshot (an MCAP file or an EdgeFirst Dataset) into a
+        dataset of the project.
 
-        Restores a snapshot (MCAP file or EdgeFirst Dataset) into a dataset in
-        the specified project. For MCAP files, supports:
+        The restore runs as a background task: this call starts it and
+        returns the destination and the task ID; follow the task with
+        :meth:`Client.task_info`. For an MCAP snapshot the import can
+        auto-annotate the samples with the COCO model (AGTG) or with a
+        training session's ONNX model, generate depth maps, and select the
+        topic kinds, driving topic and FPS.
 
-        * **AGTG (Automatic Ground Truth Generation)**: Automatically annotate
-          detected objects
-        * **Auto-depth**: Generate depthmaps (Maivin/Raivin cameras only)
-        * **Topic filtering**: Select specific MCAP topics to restore
+        The arguments up to ``dataset_description`` keep their positions; the
+        others are keyword-only. Studio servers before 4.7.2 ignore
+        ``preferred_topic``, ``model_session`` and ``model_artifact``.
 
         Args:
-            project_id (ProjectUID): Target project ID.
-            snapshot_id (SnapshotUID): Snapshot ID to restore.
-            topics (List[str]): MCAP topics to include (empty = all topics).
-            preferred_topic (Optional[str]): MCAP topic to use as the main
-                image topic (auto-selected when not provided).
-            fps (Optional[int]): MCAP FPS to import. Defaults to 1; ``None``
-                uses the FPS recorded in the MCAP.
-            autolabel (List[str]): Set COCO Object labels for AGTG (empty = no
-                                  auto-annotation).
-            train_session_id (Optional[TrainingSessionUID]): Training session
-                whose model auto-annotates the import. Requires
-                ``model_artifact`` and takes precedence over ``autolabel``.
-            model_artifact (Optional[str]): ONNX artifact name of
-                ``train_session_id``.
-            autodepth (bool): Generate depthmaps (Maivin/Raivin only).
-            dataset_id (Optional[DatasetUID]): Existing dataset to import
-                into instead of creating a new one.
-            annotation_set_id (Optional[AnnotationSetUID]): Existing
-                annotation set of ``dataset_id`` to import into. When omitted,
-                the server creates a new annotation set.
-            dataset_name (Optional[str]): Optional custom name for a new dataset.
-            dataset_description (Optional[str]): Optional new dataset description.
+            project_id (ProjectUID): The project to restore into.
+            snapshot_id (SnapshotUID): The snapshot to restore.
+            topics: Topic kinds to import: ``camera_jpeg``, ``camera_h264``,
+                ``radar_pcd``, ``radar_cube``, ``lidar_pcd``,
+                ``lidar_depth_map``, ``lidar_reflect_map``, ``pose``,
+                ``location``. None or empty imports every kind. A kind is not
+                an MCAP topic path.
+            autolabel: COCO class labels to auto-annotate. None or empty
+                imports the annotations stored in the snapshot.
+            autodepth: Whether to generate depth maps (Maivin/Raivin cameras
+                only).
+            dataset_name: Name for a new dataset (default: the snapshot file
+                name). Cannot be combined with ``dataset_id``.
+            dataset_description: Description for a new dataset. Cannot be
+                combined with ``dataset_id``.
+            dataset_id: Existing dataset to import into (default: a new
+                dataset).
+            annotation_set_id: Annotation set of ``dataset_id`` to import into
+                (default: a new annotation set named "annotations"). Requires
+                ``dataset_id``.
+            preferred_topic: MCAP topic path that drives the output, one sample
+                per kept message, for example ``"/camera/h264"`` (default: the
+                H.264 topic, then the JPEG topic, then the topic with the most
+                messages). The restore task fails with
+                ``PreferredTopicNotFound`` if the topic is not in the MCAP.
+            fps: Frames per second to import. None or 0 imports at the FPS
+                recorded in the MCAP; Studio servers before 4.7.2 import at 1
+                FPS unless an FPS above 0 is given.
+            model_session: Training session whose ONNX model auto-annotates
+                the import. Requires ``model_artifact``; cannot be combined
+                with ``autolabel``.
+            model_artifact: ONNX artifact of ``model_session``, for example
+                ``"model.fp32.onnx"``. Requires ``model_session``.
 
         Returns:
-            SnapshotRestoreResult: Result with the new dataset ID and status.
+            :class:`SnapshotRestoreResult` with the destination dataset,
+            annotation set and restore task.
 
         Raises:
-            Error: If snapshot or project doesn't exist, or restoration fails.
+            ValueError: For a malformed ID, an empty label, artifact, name,
+                description or preferred topic, a topic path in ``topics``,
+                a negative ``fps``, an annotation set that is not in
+                ``dataset_id``, or a combination of options described above
+                as not allowed. No restore is requested.
+            TypeError: For an ID that is not a str, an int or an ID object.
+            RuntimeError: If the server rejects the restore, for example when
+                the snapshot does not exist.
 
         Example:
             >>> client = Client()
             >>> result = client.restore_snapshot(
             ...     "p-1",
             ...     "ss-abc123",
-            ...     autolabel=["person", "car"],  # AGTG labels
+            ...     autolabel=["person", "car"],
             ...     autodepth=True,
             ...     dataset_name="Highway Dataset",
             ...     dataset_description="Collected on I-95",
             ... )
-            >>> print(f"Restored to dataset: {result.dataset_id}")
+            >>> print(result.dataset_id, result.task_id)
+            >>> result = client.restore_snapshot(
+            ...     "p-1",
+            ...     "ss-abc123",
+            ...     dataset_id="ds-12",
+            ...     annotation_set_id="as-34",
+            ...     model_session="t-56",
+            ...     model_artifact="model.fp32.onnx",
+            ...     fps=2,
+            ... )
         """
         ...
 

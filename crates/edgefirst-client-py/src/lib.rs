@@ -123,62 +123,110 @@ fn invalid_as_value_error(err: edgefirst_client::Error) -> Error {
 
 /// Python arguments of `Client.restore_snapshot` and `Snapshot.restore`.
 struct RestoreArgs<'py> {
-    topics: Vec<String>,
-    preferred_topic: Option<String>,
-    fps: Option<u64>,
-    autolabel: Vec<String>,
-    model_session: Option<Bound<'py, PyAny>>,
-    model_artifact: Option<String>,
+    topics: Option<Vec<String>>,
+    autolabel: Option<Vec<String>>,
     autodepth: bool,
-    dataset_id: Option<Bound<'py, PyAny>>,
-    annotation_set_id: Option<Bound<'py, PyAny>>,
     dataset_name: Option<String>,
     dataset_description: Option<String>,
+    dataset_id: Option<Bound<'py, PyAny>>,
+    annotation_set_id: Option<Bound<'py, PyAny>>,
+    preferred_topic: Option<String>,
+    fps: Option<i64>,
+    model_session: Option<Bound<'py, PyAny>>,
+    model_artifact: Option<String>,
 }
 
-/// Maps the Python restore arguments onto `SnapshotRestoreOptions`.
+fn value_error(msg: impl Into<String>) -> Error {
+    Error::PyErr(pyo3::exceptions::PyValueError::new_err(msg.into()))
+}
+
+/// Converts an ID argument given as an ID object, a prefixed string or an
+/// integer. A malformed string or a negative integer raises `ValueError`, any
+/// other type `TypeError`.
+fn id_arg<W, R>(name: &str, value: &Bound<'_, PyAny>, unwrap: fn(W) -> R) -> Result<R, Error>
+where
+    W: for<'a, 'py> FromPyObject<'a, 'py>,
+    R: FromStr<Err = edgefirst_client::Error> + From<u64>,
+{
+    if let Ok(id) = value.extract::<W>() {
+        return Ok(unwrap(id));
+    }
+    if let Ok(s) = value.extract::<String>() {
+        return s
+            .parse::<R>()
+            .map_err(|err| value_error(format!("{name}: invalid ID {s:?}: {err}")));
+    }
+    if let Ok(id) = value.extract::<u64>() {
+        return Ok(R::from(id));
+    }
+    if value.is_instance_of::<pyo3::types::PyInt>() {
+        return Err(value_error(format!("{name}: an ID cannot be negative")));
+    }
+    Err(Error::PyErr(pyo3::exceptions::PyTypeError::new_err(
+        format!("{name} must be a str, an int or an ID object"),
+    )))
+}
+
+/// Maps the Python restore arguments onto `SnapshotRestoreOptions`, raising
+/// `ValueError` for a combination the options cannot express.
 fn restore_options(
     args: RestoreArgs<'_>,
 ) -> Result<edgefirst_client::SnapshotRestoreOptions, Error> {
     use edgefirst_client::{RestoreAnnotations, RestoreDestination, SnapshotRestoreOptions};
 
-    let destination = match args.dataset_id {
-        Some(dataset_id) => RestoreDestination::ExistingDataset {
-            dataset_id: DatasetID::try_from(dataset_id)?.0,
-            annotation_set_id: args
-                .annotation_set_id
-                .map(AnnotationSetID::try_from)
-                .transpose()?
-                .map(|id| id.0),
-        },
+    let destination = match &args.dataset_id {
+        Some(dataset_id) => {
+            if args.dataset_name.is_some() || args.dataset_description.is_some() {
+                return Err(value_error(
+                    "dataset_name and dataset_description apply only to a new dataset and cannot be combined with dataset_id",
+                ));
+            }
+            RestoreDestination::ExistingDataset {
+                dataset_id: id_arg("dataset_id", dataset_id, |id: DatasetID| id.0)?,
+                annotation_set_id: args
+                    .annotation_set_id
+                    .as_ref()
+                    .map(|id| id_arg("annotation_set_id", id, |id: AnnotationSetID| id.0))
+                    .transpose()?,
+            }
+        }
+        None if args.annotation_set_id.is_some() => {
+            return Err(value_error("annotation_set_id requires dataset_id"));
+        }
         None => RestoreDestination::NewDataset {
             name: args.dataset_name,
             description: args.dataset_description,
         },
     };
-    let annotations = match (args.model_session, args.model_artifact) {
+    let autolabel = args.autolabel.unwrap_or_default();
+    let annotations = match (&args.model_session, args.model_artifact) {
+        (Some(_), Some(_)) if !autolabel.is_empty() => {
+            return Err(value_error(
+                "autolabel cannot be combined with model_session and model_artifact",
+            ));
+        }
         (Some(session), Some(artifact)) => RestoreAnnotations::Model {
-            session: TrainingSessionID::try_from(session)?.0,
+            session: id_arg("model_session", session, |id: TrainingSessionID| id.0)?,
             artifact,
         },
-        (None, None) if args.autolabel.is_empty() => RestoreAnnotations::FromSnapshot,
-        (None, None) => RestoreAnnotations::Coco(args.autolabel),
+        (None, None) if autolabel.is_empty() => RestoreAnnotations::FromSnapshot,
+        (None, None) => RestoreAnnotations::Coco(autolabel),
         _ => {
-            return Err(edgefirst_client::Error::InvalidParameters(
-                "model_session and model_artifact must be given together".to_owned(),
-            )
-            .into());
+            return Err(value_error(
+                "model_session and model_artifact must be given together",
+            ));
         }
     };
     let mut options = SnapshotRestoreOptions::new()
         .with_destination(destination)
-        .with_topics(args.topics)
+        .with_topics(args.topics.unwrap_or_default())
         .with_annotations(annotations)
         .with_autodepth(args.autodepth);
     if let Some(topic) = args.preferred_topic {
         options = options.with_preferred_topic(topic);
     }
     if let Some(fps) = args.fps {
+        let fps = u64::try_from(fps).map_err(|_| value_error("fps cannot be negative"))?;
         options = options.with_fps(fps);
     }
     Ok(options)
@@ -5093,58 +5141,74 @@ impl Snapshot {
         Ok(client_ref.delete_snapshot(self.inner.id()).await?)
     }
 
-    /// Restore this snapshot into a new dataset.
+    /// Restore this snapshot into a dataset of the project.
     ///
     /// Requires an embedded client reference (snapshots returned by the
-    /// client methods automatically have one).
+    /// client methods automatically have one). Takes the same arguments as
+    /// :meth:`Client.restore_snapshot` without ``snapshot_id``.
     ///
     /// Args:
-    ///     project_id: The project ID to restore into (ProjectID or string like ``"proj-xxx"``)
-    ///     topics: List of MCAP topics to include in the restored dataset
-    ///     preferred_topic: Optional MCAP topic to use as the main image topic
-    ///     fps: MCAP FPS to import (default 1; None uses the recorded FPS)
-    ///     autolabel: List of autolabel pipeline COCO names to run (empty list to skip)
-    ///     train_session_id: Optional training session whose model auto-annotates
-    ///         the import (requires ``model_artifact``; overrides ``autolabel``)
-    ///     model_artifact: ONNX artifact name of ``train_session_id``
-    ///     autodepth: Whether to run the autodepth pipeline
-    ///     dataset_id: Optional existing dataset to import into
-    ///     annotation_set_id: Optional existing annotation set to import into
-    ///     dataset_name: Optional name for the created dataset
-    ///     dataset_description: Optional description for the created dataset
+    ///     project_id: The project to restore into (ProjectID or string like ``"p-xxx"``)
+    ///     topics: Topic kinds to import (``camera_jpeg``, ``camera_h264``,
+    ///         ``radar_pcd``, ``radar_cube``, ``lidar_pcd``, ``lidar_depth_map``,
+    ///         ``lidar_reflect_map``, ``pose``, ``location``); None or empty imports all
+    ///     autolabel: COCO class labels to auto-annotate; None or empty imports
+    ///         the annotations stored in the snapshot
+    ///     autodepth: Whether to generate depth maps (Maivin/Raivin cameras only)
+    ///     dataset_name: Name for a new dataset (default: the snapshot file name)
+    ///     dataset_description: Description for a new dataset
+    ///     dataset_id: Existing dataset to import into (default: a new dataset)
+    ///     annotation_set_id: Annotation set of ``dataset_id`` to import into
+    ///         (default: a new annotation set)
+    ///     preferred_topic: MCAP topic path that drives the output, for example
+    ///         ``"/camera/h264"`` (default: the H.264 topic, then the JPEG topic,
+    ///         then the topic with the most messages)
+    ///     fps: Frames per second to import; None or 0 imports at the FPS
+    ///         recorded in the MCAP
+    ///     model_session: Training session whose ONNX model auto-annotates the
+    ///         import; requires ``model_artifact``
+    ///     model_artifact: ONNX artifact of ``model_session``; requires
+    ///         ``model_session``
     ///
     /// Returns:
-    ///     :class:`SnapshotRestoreResult` with the new dataset and task IDs
+    ///     :class:`SnapshotRestoreResult` with the destination dataset,
+    ///     annotation set and task IDs
+    ///
+    /// Raises:
+    ///     ValueError: For an invalid ID or option, or a combination the
+    ///         restore cannot express
+    ///     TypeError: If the snapshot has no client reference
     #[pyo3(signature = (
         project_id,
-        topics=Vec::new(),
-        preferred_topic=None,
-        fps=Some(1),
-        autolabel=Vec::new(),
-        train_session_id=None,
-        model_artifact=None,
+        topics=None,
+        autolabel=None,
         autodepth=false,
-        dataset_id=None,
-        annotation_set_id=None,
         dataset_name=None,
         dataset_description=None,
+        *,
+        dataset_id=None,
+        annotation_set_id=None,
+        preferred_topic=None,
+        fps=None,
+        model_session=None,
+        model_artifact=None,
     ))]
     #[allow(clippy::too_many_arguments)]
     #[tokio_wrap::sync]
     pub fn restore<'py>(
         &self,
         project_id: Bound<'py, PyAny>,
-        topics: Vec<String>,
-        preferred_topic: Option<String>,
-        fps: Option<u64>,
-        autolabel: Vec<String>,
-        train_session_id: Option<Bound<'py, PyAny>>,
-        model_artifact: Option<String>,
+        topics: Option<Vec<String>>,
+        autolabel: Option<Vec<String>>,
         autodepth: bool,
-        dataset_id: Option<Bound<'py, PyAny>>,
-        annotation_set_id: Option<Bound<'py, PyAny>>,
         dataset_name: Option<String>,
         dataset_description: Option<String>,
+        dataset_id: Option<Bound<'py, PyAny>>,
+        annotation_set_id: Option<Bound<'py, PyAny>>,
+        preferred_topic: Option<String>,
+        fps: Option<i64>,
+        model_session: Option<Bound<'py, PyAny>>,
+        model_artifact: Option<String>,
     ) -> Result<SnapshotRestoreResult, Error> {
         let client_ref = self.client.as_ref().ok_or_else(|| {
             Error::TypeError(
@@ -5152,24 +5216,25 @@ impl Snapshot {
                     .to_string(),
             )
         })?;
-        let project_id: ProjectID = project_id.try_into()?;
+        let project_id = id_arg("project_id", &project_id, |id: ProjectID| id.0)?;
         let options = restore_options(RestoreArgs {
             topics,
-            preferred_topic,
-            fps,
             autolabel,
-            model_session: train_session_id,
-            model_artifact,
             autodepth,
-            dataset_id,
-            annotation_set_id,
             dataset_name,
             dataset_description,
+            dataset_id,
+            annotation_set_id,
+            preferred_topic,
+            fps,
+            model_session,
+            model_artifact,
         })?;
         Ok(SnapshotRestoreResult(
             client_ref
-                .restore_snapshot(project_id.0, self.inner.id(), &options)
-                .await?,
+                .restore_snapshot(project_id, self.inner.id(), &options)
+                .await
+                .map_err(invalid_as_value_error)?,
         ))
     }
 
@@ -5370,6 +5435,18 @@ impl TaskInfo {
     #[getter]
     pub fn description(&self) -> &str {
         self.0.description()
+    }
+
+    /// Task-level message reported by the server, if any.
+    #[getter]
+    pub fn message(&self) -> Option<&str> {
+        self.0.message().as_deref()
+    }
+
+    /// Error messages the task reported; empty when none.
+    #[getter]
+    pub fn error_messages(&self) -> Vec<String> {
+        self.0.error_messages().to_vec()
     }
 
     #[getter]
@@ -9120,20 +9197,60 @@ impl Client {
         }
     }
 
+    /// Restore a snapshot (an MCAP file or an EdgeFirst Dataset) into a
+    /// dataset of the project.
+    ///
+    /// The restore runs as a background task; follow it with
+    /// :meth:`Client.task_info` and the returned task ID. The arguments up to
+    /// ``dataset_description`` keep their positions; the others are
+    /// keyword-only.
+    ///
+    /// Args:
+    ///     project_id: The project to restore into
+    ///     snapshot_id: The snapshot to restore
+    ///     topics: Topic kinds to import (``camera_jpeg``, ``camera_h264``,
+    ///         ``radar_pcd``, ``radar_cube``, ``lidar_pcd``, ``lidar_depth_map``,
+    ///         ``lidar_reflect_map``, ``pose``, ``location``); None or empty imports all
+    ///     autolabel: COCO class labels to auto-annotate; None or empty imports
+    ///         the annotations stored in the snapshot
+    ///     autodepth: Whether to generate depth maps (Maivin/Raivin cameras only)
+    ///     dataset_name: Name for a new dataset (default: the snapshot file name)
+    ///     dataset_description: Description for a new dataset
+    ///     dataset_id: Existing dataset to import into (default: a new dataset)
+    ///     annotation_set_id: Annotation set of ``dataset_id`` to import into
+    ///         (default: a new annotation set)
+    ///     preferred_topic: MCAP topic path that drives the output, for example
+    ///         ``"/camera/h264"`` (default: the H.264 topic, then the JPEG topic,
+    ///         then the topic with the most messages)
+    ///     fps: Frames per second to import; None or 0 imports at the FPS
+    ///         recorded in the MCAP
+    ///     model_session: Training session whose ONNX model auto-annotates the
+    ///         import; requires ``model_artifact``
+    ///     model_artifact: ONNX artifact of ``model_session``; requires
+    ///         ``model_session``
+    ///
+    /// Returns:
+    ///     :class:`SnapshotRestoreResult` with the destination dataset,
+    ///     annotation set and task IDs
+    ///
+    /// Raises:
+    ///     ValueError: For an invalid ID or option, or a combination the
+    ///         restore cannot express
     #[pyo3(signature = (
         project_id,
         snapshot_id,
-        topics=Vec::new(),
-        preferred_topic=None,
-        fps=Some(1),
-        autolabel=Vec::new(),
-        train_session_id=None,
-        model_artifact=None,
+        topics=None,
+        autolabel=None,
         autodepth=false,
-        dataset_id=None,
-        annotation_set_id=None,
         dataset_name=None,
         dataset_description=None,
+        *,
+        dataset_id=None,
+        annotation_set_id=None,
+        preferred_topic=None,
+        fps=None,
+        model_session=None,
+        model_artifact=None,
     ))]
     #[allow(clippy::too_many_arguments)]
     #[tokio_wrap::sync]
@@ -9141,37 +9258,38 @@ impl Client {
         &self,
         project_id: Bound<'py, PyAny>,
         snapshot_id: Bound<'py, PyAny>,
-        topics: Vec<String>,
-        preferred_topic: Option<String>,
-        fps: Option<u64>,
-        autolabel: Vec<String>,
-        train_session_id: Option<Bound<'py, PyAny>>,
-        model_artifact: Option<String>,
+        topics: Option<Vec<String>>,
+        autolabel: Option<Vec<String>>,
         autodepth: bool,
-        dataset_id: Option<Bound<'py, PyAny>>,
-        annotation_set_id: Option<Bound<'py, PyAny>>,
         dataset_name: Option<String>,
         dataset_description: Option<String>,
+        dataset_id: Option<Bound<'py, PyAny>>,
+        annotation_set_id: Option<Bound<'py, PyAny>>,
+        preferred_topic: Option<String>,
+        fps: Option<i64>,
+        model_session: Option<Bound<'py, PyAny>>,
+        model_artifact: Option<String>,
     ) -> Result<SnapshotRestoreResult, Error> {
-        let project_id: ProjectID = project_id.try_into()?;
-        let snapshot_id: SnapshotID = snapshot_id.try_into()?;
+        let project_id = id_arg("project_id", &project_id, |id: ProjectID| id.0)?;
+        let snapshot_id = id_arg("snapshot_id", &snapshot_id, |id: SnapshotID| id.0)?;
         let options = restore_options(RestoreArgs {
             topics,
-            preferred_topic,
-            fps,
             autolabel,
-            model_session: train_session_id,
-            model_artifact,
             autodepth,
-            dataset_id,
-            annotation_set_id,
             dataset_name,
             dataset_description,
+            dataset_id,
+            annotation_set_id,
+            preferred_topic,
+            fps,
+            model_session,
+            model_artifact,
         })?;
         Ok(SnapshotRestoreResult(
             self.0
-                .restore_snapshot(project_id.0, snapshot_id.0, &options)
-                .await?,
+                .restore_snapshot(project_id, snapshot_id, &options)
+                .await
+                .map_err(invalid_as_value_error)?,
         ))
     }
 

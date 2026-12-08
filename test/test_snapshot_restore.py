@@ -278,7 +278,7 @@ class TestSnapshotRestore(unittest.TestCase):
             snapshot_id,
             dataset_id=dataset_id,
             annotation_set_id=annotation_set_id,
-            train_session_id=session_id,
+            model_session=session_id,
             model_artifact=model_artifact,
         )
         contents = self.contents(dataset_id)
