@@ -1003,7 +1003,7 @@ edgefirst-client download-snapshot ss-abc123 --output ./snapshot_data/
 
 ### restore-snapshot
 
-Restore a snapshot to a dataset in a project. Supports MCAP uploads with optional AGTG (auto-annotation) and automatic depth map generation for compatible camera data.
+Restore a snapshot to a dataset in a project. Supports MCAP uploads with optional AGTG (auto-annotation) and automatic depth map generation for compatible camera data. The restore runs as a background task; the command prints the destination dataset, its annotation set and the task.
 
 **edgefirst-client restore-snapshot** [*OPTIONS*] *PROJECT_ID* *SNAPSHOT_ID*
 
@@ -1018,57 +1018,68 @@ Restore a snapshot to a dataset in a project. Supports MCAP uploads with optiona
 **Options:**
 
 **\--topics** *TOPICS*
-:   MCAP topics to include (comma-separated). Empty means all topics.
+:   Topic kinds to import (comma-separated): `camera_jpeg`, `camera_h264`, `radar_pcd`, `radar_cube`, `lidar_pcd`, `lidar_depth_map`, `lidar_reflect_map`, `pose`, `location`. Defaults to every kind. A kind is not an MCAP topic path; a value containing `/` is rejected.
 
 **\--preferred-topic** *PREFERRED_TOPIC*
-:   The main MCAP topic that drives the output. One sample is written for each kept message on this topic, and the nearest messages from the other topics (radar, lidar, IMU, GPS, boxes) are attached to it. The FPS setting decimates this topic only. Defaults to the H.264 topic, then the JPEG topic, then the topic with the most messages. Fails with `PreferredTopicNotFound` if the topic is not in the MCAP.
+:   MCAP topic path that drives the output, for example `/camera/h264`. One sample is written for each kept message on this topic, and the nearest messages from the other topics (radar, lidar, IMU, GPS, boxes) are attached to it. The FPS setting decimates this topic only. Defaults to the H.264 topic, then the JPEG topic, then the topic with the most messages. The restore task fails with `PreferredTopicNotFound` if the topic is not in the MCAP.
 
 **\--fps** *FPS*
-:   The MCAP FPS to import. Defaults to the FPS recorded in the MCAP.
+:   Frames per second to import. Defaults to the FPS recorded in the MCAP; `0` also selects it. Studio servers before 4.7.2 import at 1 FPS unless an FPS above 0 is given.
 
 **\--autolabel** *AUTOLABEL*
-:   COCO labels to auto-annotate (comma-separated, e.g. `person,car`). Omit to import MCAP detections, if any. Requires compatible sensor data.
+:   COCO class labels to auto-annotate (comma-separated, e.g. `person,car`). Omit to import the annotations stored in the snapshot. Requires compatible sensor data.
 
-**\--train-session-id** *TRAIN_SESSION_ID*
-:   Training session (format: **t-xxx**) whose model auto-annotates the import. Requires **\--model-artifact** and cannot be combined with **\--autolabel**.
+**\--model-session** *MODEL_SESSION*
+:   Training session (format: **t-xxx**) whose ONNX model auto-annotates the import. Requires **\--model-artifact**; cannot be combined with **\--autolabel**.
 
 **\--model-artifact** *MODEL_ARTIFACT*
-:   ONNX artifact of the training session to deploy for auto-annotation (see `training-session --artifacts`). Requires **\--train-session-id**.
+:   ONNX artifact of **\--model-session** to annotate with, for example `model.fp32.onnx` (see `training-session --artifacts`). Requires **\--model-session**; cannot be combined with **\--autolabel**.
 
 **\--autodepth**
 :   Generate depth maps. Maivin/Raivin cameras only.
 
 **\--dataset-id** *DATASET_ID*
-:   Existing destination dataset ID to import into (format: **ds-xxx**), instead of creating a new dataset.
+:   Existing dataset to import into (format: **ds-xxx**). Defaults to a new dataset.
 
 **\--annotation-set-id** *ANNOTATION_SET_ID*
-:   Existing annotation set of **\--dataset-id** to import into (format: **as-xxx**). Requires **\--dataset-id**. When omitted, a new annotation set is created in the dataset; no existing set is picked automatically.
+:   Annotation set of **\--dataset-id** to import into (format: **as-xxx**). Requires **\--dataset-id**, and must belong to it. Defaults to a new annotation set named `annotations` in the dataset.
 
 **\--dataset-name** *DATASET_NAME*
-:   Custom name for the restored dataset.
+:   Name for a new dataset. Defaults to the snapshot file name. Cannot be combined with **\--dataset-id**.
 
 **\--dataset-description** *DATASET_DESCRIPTION*
-:   Description for the restored dataset.
+:   Description for a new dataset. Cannot be combined with **\--dataset-id**.
 
 **\--monitor**
 :   Monitor the restore task progress until completion.
 
+**\--preferred-topic**, **\--model-session** and **\--model-artifact** need Studio server 4.7.2 or later; earlier servers ignore them.
+
 **Example:**
 
 ```bash
-# Basic restore into a project
+# Basic restore into a new dataset
 edgefirst-client restore-snapshot p-abc123 ss-def456
 
 # Restore with AGTG auto-annotation for the given labels
 edgefirst-client restore-snapshot p-abc123 ss-def456 --autolabel person,car
 
-# Restore with AGTG and depth generation, with a custom name, and wait for completion
+# Restore with AGTG and depth generation at 1 FPS, with a custom name, and wait for completion
 edgefirst-client restore-snapshot p-abc123 ss-def456 \
-    --autolabel person,car --autodepth \
+    --autolabel person,car --autodepth --fps 1 \
     --dataset-name "Field Test Restore" --monitor
+
+# Restore the camera and LiDAR kinds into an existing dataset and annotation set
+edgefirst-client restore-snapshot p-abc123 ss-def456 \
+    --dataset-id ds-123 --annotation-set-id as-456 \
+    --topics camera_h264,lidar_pcd --preferred-topic /camera/h264
+
+# Restore with a trained model as the annotator
+edgefirst-client restore-snapshot p-abc123 ss-def456 \
+    --model-session t-789 --model-artifact model.fp32.onnx
 ```
 
-**Note:** Restoration creates a new dataset. The original snapshot remains unchanged and can be restored multiple times. AGTG processing runs asynchronously — use **\--monitor**, or check task status, for completion.
+**Note:** The original snapshot remains unchanged and can be restored multiple times. AGTG processing runs asynchronously — use **\--monitor**, or check task status, for completion.
 
 For more information about AGTG, see: https://doc.edgefirst.ai/latest/datasets/tutorials/annotations/automatic/
 

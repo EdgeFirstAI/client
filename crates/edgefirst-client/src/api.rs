@@ -1004,7 +1004,7 @@ impl Snapshot {
 #[non_exhaustive]
 pub enum RestoreDestination {
     /// A new dataset in the project. `name: None` names it after the snapshot
-    /// file; `description: None` uses "Restored from snapshot on <date>".
+    /// file; `description: None` uses `Restored from snapshot on <date>`.
     NewDataset {
         /// Name of the new dataset.
         name: Option<String>,
@@ -2364,12 +2364,12 @@ impl TaskInfo {
         &self.status
     }
 
-    /// Task-level message, which holds the failure reason when the task errors.
+    /// Task-level message reported by the server, if any.
     pub fn message(&self) -> &Option<String> {
         &self.message
     }
 
-    /// Errors the task reported, in the order they occurred.
+    /// Error messages the task reported; empty when none.
     pub fn error_messages(&self) -> &[String] {
         self.error_messages.as_deref().unwrap_or_default()
     }

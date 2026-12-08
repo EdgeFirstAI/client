@@ -1417,8 +1417,7 @@ pub trait TypeName {
     fn type_name() -> String;
 }
 
-/// Reads an extent, treating a JSON `null` as 0.0. Studio sends `null` for an
-/// extent missing from the stored box (`box3dExtents` in dve-database).
+/// Reads an extent, treating a JSON `null` as 0.0.
 fn extent_or_zero<'de, D>(deserializer: D) -> Result<f32, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -4227,7 +4226,6 @@ mod tests {
 
     #[test]
     fn test_box3d_reads_null_extent_as_zero() {
-        // Studio sends a null length for MCAP detections.
         let json = r#"{"x":1.0,"y":2.0,"z":3.0,"w":0.5,"h":0.25,"l":null}"#;
         let parsed: Box3d = serde_json::from_str(json).unwrap();
         assert_eq!(parsed, Box3d::new(1.0, 2.0, 3.0, 0.5, 0.25, 0.0));

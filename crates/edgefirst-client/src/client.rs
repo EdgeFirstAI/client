@@ -5681,9 +5681,8 @@ impl Client {
     ///   [`RestoreAnnotations::Coco`] label list or label is empty, a
     ///   [`RestoreAnnotations::Model`] artifact is empty, a
     ///   [`RestoreDestination::NewDataset`] name or description is
-    ///   `Some("")`, or the
-    ///   [`RestoreDestination::ExistingDataset`] annotation set is not an
-    ///   annotation set of its dataset.
+    ///   `Some("")`, or the [`RestoreDestination::ExistingDataset`] annotation
+    ///   set is not an annotation set of its dataset.
     /// * [`Error::PermissionDenied`] if the user may not write datasets in the
     ///   project.
     /// * [`Error::RpcError`] if the server rejects the restore, for example
@@ -5741,6 +5740,9 @@ impl Client {
     /// * [`create_snapshot`](Self::create_snapshot) - Upload snapshot
     /// * [`download_snapshot`](Self::download_snapshot) - Download snapshot
     /// * [AGTG Documentation](https://doc.edgefirst.ai/latest/datasets/tutorials/annotations/automatic/)
+    ///
+    /// [`RestoreAnnotations::Coco`]: crate::RestoreAnnotations::Coco
+    /// [`RestoreAnnotations::Model`]: crate::RestoreAnnotations::Model
     #[cfg_attr(
         feature = "profiling",
         tracing::instrument(skip_all, fields(%project_id, %snapshot_id))
