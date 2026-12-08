@@ -7,14 +7,14 @@ use crate::{
         AnnotationSetID, Artifact, ChangelogCountResult, ChangelogResponse, DatasetID,
         DatasetSummary, Experiment, ExperimentID, LoginResult, NewTrainingSession,
         NewValidationSession, Organization, Project, ProjectID, RecycleBinItem, RecycleBinItemID,
-        RecycleListResult, RestoreResult, SampleID, SamplesCountResult, SamplesListParams,
-        SamplesListResult, SchemaField, Snapshot, SnapshotCreateFromDataset,
-        SnapshotFromDatasetResult, SnapshotID, SnapshotRestore, SnapshotRestoreResult, Stage,
-        StartTrainingRequest, StartValidationRequest, Tag, TaskID, TaskInfo, TaskStages,
-        TaskStatus, TasksListParams, TasksListResult, TrainerSchemaInfo, TrainingSession,
-        TrainingSessionID, UsageSummary, ValidationSession, ValidationSessionID, ValidatorSchema,
-        VersionChangelogParams, VersionCurrentResponse, VersionTag, VersionTagCreateParams,
-        VersionTagNameParams,
+        RecycleListResult, RestoreDestination, RestoreResult, SampleID, SamplesCountResult,
+        SamplesListParams, SamplesListResult, SchemaField, Snapshot, SnapshotCreateFromDataset,
+        SnapshotFromDatasetResult, SnapshotID, SnapshotRestore, SnapshotRestoreOptions,
+        SnapshotRestoreResult, Stage, StartTrainingRequest, StartValidationRequest, Tag, TaskID,
+        TaskInfo, TaskStages, TaskStatus, TasksListParams, TasksListResult, TrainerSchemaInfo,
+        TrainingSession, TrainingSessionID, UsageSummary, ValidationSession, ValidationSessionID,
+        ValidatorSchema, VersionChangelogParams, VersionCurrentResponse, VersionTag,
+        VersionTagCreateParams, VersionTagNameParams,
     },
     dataset::{
         AnnotationSet, AnnotationType, Dataset, FileType, Group, Label, NewLabel, NewLabelObject,
@@ -5650,84 +5650,88 @@ impl Client {
         Ok(())
     }
 
-    /// Restore a snapshot to a dataset in EdgeFirst Studio with optional AGTG.
+    /// Restores a snapshot (an MCAP file or an EdgeFirst Dataset) into a
+    /// dataset of the project.
     ///
-    /// Restores a snapshot (MCAP file or EdgeFirst Dataset) into a dataset in
-    /// the specified project. For MCAP files, supports:
+    /// The restore runs as a background task on the server: this call starts
+    /// it and returns the destination and the task ID. Follow the task with
+    /// [`task_info`](Self::task_info). For an MCAP snapshot the import can
+    /// auto-annotate the samples with the COCO model (AGTG) or with a
+    /// training session's ONNX model, generate depth maps, and select the
+    /// topic kinds, driving topic and FPS; see [`SnapshotRestoreOptions`].
     ///
-    /// * **AGTG (Automatic Ground Truth Generation)**: Automatically annotate
-    ///   detected objects with 2D masks/boxes and 3D boxes (if radar/LiDAR
-    ///   present)
-    /// * **Auto-depth**: Generate depthmaps (Maivin/Raivin cameras only)
-    /// * **Topic filtering**: Select specific MCAP topics to restore
-    ///
-    /// For EdgeFirst Dataset snapshots, this simply imports the pre-existing
-    /// dataset structure.
+    /// Servers before Studio 4.7.2 ignore `preferred_topic` and
+    /// [`RestoreAnnotations::Model`], and import at 1 FPS when `fps` is `None`
+    /// or 0.
     ///
     /// # Arguments
     ///
-    /// * `project_id` - Target project ID
-    /// * `snapshot_id` - Snapshot ID to restore
-    /// * `topics` - MCAP topics to include (empty = all topics)
-    /// * `preferred_topic` - Optional main MCAP topic that drives the output:
-    ///   one sample is written per kept message on it. When `None`, the server
-    ///   picks the H.264 topic, then the JPEG topic, then the topic with the
-    ///   most messages. Fails with `PreferredTopicNotFound` if the topic is
-    ///   not in the MCAP.
-    /// * `fps` - Optional MCAP import FPS. When `None`, the FPS recorded in the
-    ///   MCAP is used.
-    /// * `autolabel` - COCO labels for AGTG (empty = no COCO auto-annotation)
-    /// * `train_session_id` - Optional training session whose model
-    ///   auto-annotates the import; used only together with `artifact`, and
-    ///   takes precedence over `autolabel`
-    /// * `artifact` - Optional ONNX artifact name of `train_session_id`
-    /// * `autodepth` - Generate depthmaps (Maivin/Raivin only)
-    /// * `dataset_id` - Optional existing destination dataset to import into
-    ///   instead of creating a new one
-    /// * `annotation_set_id` - Optional existing annotation set to import
-    ///   into; the server creates one when not provided
-    /// * `dataset_name` - Optional custom name for a new dataset
-    /// * `dataset_description` - Optional new dataset description
+    /// * `project_id` - The project of the destination dataset
+    /// * `snapshot_id` - The snapshot to restore
+    /// * `options` - The destination and import options
     ///
     /// # Returns
     ///
-    /// Returns a `SnapshotRestoreResult` with the dataset ID and status.
+    /// The destination dataset and annotation set, and the restore task.
     ///
     /// # Errors
     ///
-    /// Returns an error if:
-    /// * Snapshot or project doesn't exist
-    /// * Snapshot format is invalid
-    /// * Server rejects restoration parameters
+    /// * [`Error::InvalidParameters`], before any request, if a topic kind is
+    ///   empty or contains `/`, `preferred_topic` is empty, a
+    ///   [`RestoreAnnotations::Coco`] label list or label is empty, a
+    ///   [`RestoreAnnotations::Model`] artifact is empty, a
+    ///   [`RestoreDestination::NewDataset`] name or description is
+    ///   `Some("")`, or the
+    ///   [`RestoreDestination::ExistingDataset`] annotation set is not an
+    ///   annotation set of its dataset.
+    /// * [`Error::PermissionDenied`] if the user may not write datasets in the
+    ///   project.
+    /// * [`Error::RpcError`] if the server rejects the restore, for example
+    ///   when the snapshot does not exist.
+    ///
+    /// The call succeeds for a `preferred_topic` that is not in the MCAP; the
+    /// restore task then fails with `PreferredTopicNotFound`.
     ///
     /// # Example
     ///
     /// ```no_run
-    /// # use edgefirst_client::{Client, ProjectID, SnapshotID};
+    /// # use edgefirst_client::{
+    /// #     Client, DatasetID, ProjectID, RestoreAnnotations, RestoreDestination, SnapshotID,
+    /// #     SnapshotRestoreOptions, TrainingSessionID,
+    /// # };
     /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
     /// let client = Client::new()?.with_token_path(None)?;
     /// let project_id = ProjectID::from(1);
     /// let snapshot_id = SnapshotID::from(123);
     ///
-    /// // Restore MCAP with AGTG for "person" and "car" detection
+    /// // A new dataset, auto-annotated for "person" and "car", with depth maps.
+    /// let options = SnapshotRestoreOptions::new()
+    ///     .with_destination(RestoreDestination::NewDataset {
+    ///         name: Some("Highway Dataset".into()),
+    ///         description: Some("Collected on I-95".into()),
+    ///     })
+    ///     .with_annotations(RestoreAnnotations::Coco(vec!["person".into(), "car".into()]))
+    ///     .with_autodepth(true);
     /// let result = client
-    ///     .restore_snapshot(
-    ///         project_id,
-    ///         snapshot_id,
-    ///         &[],                                        // All topics
-    ///         None,                                       // Auto-select main topic
-    ///         None,                                       // Recorded FPS
-    ///         &["person".to_string(), "car".to_string()], // AGTG labels
-    ///         None,                                       // No custom model
-    ///         None,                                       // No model artifact
-    ///         true,                                       // Auto-depth
-    ///         None,                                       // New dataset
-    ///         None,                                       // New annotation set
-    ///         Some("Highway Dataset"),
-    ///         Some("Collected on I-95"),
-    ///     )
+    ///     .restore_snapshot(project_id, snapshot_id, &options)
     ///     .await?;
-    /// println!("Restored to dataset: {:?}", result.dataset_id);
+    /// println!("Restoring into {} (task {:?})", result.dataset_id, result.task_id);
+    ///
+    /// // An existing dataset, annotated by a trained model, at 2 FPS.
+    /// let options = SnapshotRestoreOptions::new()
+    ///     .with_destination(RestoreDestination::ExistingDataset {
+    ///         dataset_id: DatasetID::from(456),
+    ///         annotation_set_id: None,
+    ///     })
+    ///     .with_annotations(RestoreAnnotations::Model {
+    ///         session: TrainingSessionID::from(789),
+    ///         artifact: "model.fp32.onnx".into(),
+    ///     })
+    ///     .with_fps(2);
+    /// let result = client
+    ///     .restore_snapshot(project_id, snapshot_id, &options)
+    ///     .await?;
+    /// println!("Annotation set {}", result.annotation_set_id);
     /// # Ok(())
     /// # }
     /// ```
@@ -5737,40 +5741,30 @@ impl Client {
     /// * [`create_snapshot`](Self::create_snapshot) - Upload snapshot
     /// * [`download_snapshot`](Self::download_snapshot) - Download snapshot
     /// * [AGTG Documentation](https://doc.edgefirst.ai/latest/datasets/tutorials/annotations/automatic/)
-    #[allow(clippy::too_many_arguments)]
-    #[cfg_attr(feature = "profiling", tracing::instrument(skip(self)))]
+    #[cfg_attr(
+        feature = "profiling",
+        tracing::instrument(skip_all, fields(%project_id, %snapshot_id))
+    )]
     pub async fn restore_snapshot(
         &self,
         project_id: ProjectID,
         snapshot_id: SnapshotID,
-        topics: &[String],
-        preferred_topic: Option<&str>,
-        fps: Option<u64>,
-        autolabel: &[String],
-        train_session_id: Option<TrainingSessionID>,
-        artifact: Option<&str>,
-        autodepth: bool,
-        dataset_id: Option<DatasetID>,
-        annotation_set_id: Option<AnnotationSetID>,
-        dataset_name: Option<&str>,
-        dataset_description: Option<&str>,
+        options: &SnapshotRestoreOptions,
     ) -> Result<SnapshotRestoreResult, Error> {
-        let params = SnapshotRestore {
-            project_id,
-            snapshot_id,
-            fps,
-            autodepth,
-            agtg_pipeline: !autolabel.is_empty() || train_session_id.is_some(),
-            autolabel: autolabel.to_vec(),
-            train_session_id,
-            artifact: artifact.map(|s| s.to_owned()),
-            topics: topics.to_vec(),
-            preferred_topic: preferred_topic.map(|s| s.to_owned()),
+        options.validate()?;
+        if let RestoreDestination::ExistingDataset {
             dataset_id,
-            annotation_set_id,
-            dataset_name: dataset_name.map(|s| s.to_owned()),
-            dataset_description: dataset_description.map(|s| s.to_owned()),
-        };
+            annotation_set_id: Some(annotation_set_id),
+        } = &options.destination
+        {
+            let sets = self.annotation_sets(*dataset_id, None).await?;
+            if !sets.iter().any(|set| set.id() == *annotation_set_id) {
+                return Err(Error::InvalidParameters(format!(
+                    "annotation set {annotation_set_id} is not an annotation set of dataset {dataset_id}"
+                )));
+            }
+        }
+        let params = SnapshotRestore::new(project_id, snapshot_id, options);
         self.rpc("snapshots.restore".to_owned(), Some(params)).await
     }
 

@@ -4,9 +4,10 @@
 use clap::{ArgGroup, Parser, Subcommand};
 use edgefirst_client::{
     AnnotationSetID, AnnotationType, AppParameter, Client, Dataset, DatasetID, Error, FileType,
-    GroupSummary, Parameter, ParameterCondition, ParameterIssue, Progress, SampleSelection,
-    SchemaField, SnapshotID, SplitReport, SplitScope, SplitTarget, StartTrainingRequest, TaskID,
-    TaskInfo, TrainingSession, TrainingSessionID,
+    GroupSummary, Parameter, ParameterCondition, ParameterIssue, Progress, RestoreAnnotations,
+    RestoreDestination, SampleSelection, SchemaField, SnapshotID, SnapshotRestoreOptions,
+    SplitReport, SplitScope, SplitTarget, StartTrainingRequest, TaskID, TaskInfo, TrainingSession,
+    TrainingSessionID,
 };
 use inquire::{Password, PasswordDisplayMode};
 use std::{
@@ -5475,42 +5476,60 @@ struct RestoreSnapshotParams {
     monitor: bool,
 }
 
+fn restore_options(params: &RestoreSnapshotParams) -> Result<SnapshotRestoreOptions, Error> {
+    let destination = match params.dataset_id.as_deref() {
+        Some(dataset_id) => RestoreDestination::ExistingDataset {
+            dataset_id: DatasetID::try_from(dataset_id)?,
+            annotation_set_id: params
+                .annotation_set_id
+                .as_deref()
+                .map(AnnotationSetID::try_from)
+                .transpose()?,
+        },
+        None => RestoreDestination::NewDataset {
+            name: params.dataset_name.clone(),
+            description: params.dataset_description.clone(),
+        },
+    };
+    let annotations = match (
+        params.train_session_id.as_deref(),
+        params.model_artifact.as_deref(),
+    ) {
+        (Some(session), Some(artifact)) => RestoreAnnotations::Model {
+            session: TrainingSessionID::try_from(session)?,
+            artifact: artifact.to_owned(),
+        },
+        (None, None) if params.autolabel.is_empty() => RestoreAnnotations::FromSnapshot,
+        (None, None) => RestoreAnnotations::Coco(params.autolabel.clone()),
+        _ => {
+            return Err(Error::InvalidParameters(
+                "the model session and artifact must be given together".to_owned(),
+            ));
+        }
+    };
+    let mut options = SnapshotRestoreOptions::new()
+        .with_destination(destination)
+        .with_topics(params.topics.iter().cloned())
+        .with_annotations(annotations)
+        .with_autodepth(params.autodepth);
+    if let Some(topic) = params.preferred_topic.as_deref().filter(|t| !t.is_empty()) {
+        options = options.with_preferred_topic(topic);
+    }
+    if let Some(fps) = params.fps {
+        options = options.with_fps(fps);
+    }
+    Ok(options)
+}
+
 async fn handle_restore_snapshot(
     client: &Client,
     params: RestoreSnapshotParams,
 ) -> Result<(), Error> {
+    let project_id = params.project_id.as_str().try_into()?;
     let snapshot_id = SnapshotID::try_from(params.snapshot_id.as_str())?;
-    let dataset_id = params
-        .dataset_id
-        .as_deref()
-        .map(DatasetID::try_from)
-        .transpose()?;
-    let annotation_set_id = params
-        .annotation_set_id
-        .as_deref()
-        .map(AnnotationSetID::try_from)
-        .transpose()?;
-    let train_session_id = params
-        .train_session_id
-        .as_deref()
-        .map(TrainingSessionID::try_from)
-        .transpose()?;
+    let options = restore_options(&params)?;
     let result = client
-        .restore_snapshot(
-            params.project_id.try_into()?,
-            snapshot_id,
-            &params.topics,
-            params.preferred_topic.as_deref().filter(|t| !t.is_empty()),
-            params.fps,
-            &params.autolabel,
-            train_session_id,
-            params.model_artifact.as_deref(),
-            params.autodepth,
-            dataset_id,
-            annotation_set_id,
-            params.dataset_name.as_deref(),
-            params.dataset_description.as_deref(),
-        )
+        .restore_snapshot(project_id, snapshot_id, &options)
         .await?;
     println!(
         "Snapshot restore initiated for dataset: [{}]",
@@ -10184,6 +10203,15 @@ mod tests {
                 .mount(&server)
                 .await;
 
+            Mock::given(method("POST"))
+                .and(path("/api"))
+                .and(body_partial_json(json!({"method": "annset.list"})))
+                .respond_with(ResponseTemplate::new(200).set_body_json(rpc_result(json!([{
+                    "id": 0x30, "dataset_id": 0x20, "name": "annotations", "description": ""
+                }]))))
+                .mount(&server)
+                .await;
+
             let client = client_for(&server.uri());
             let mut params = restore_params();
             params.topics = vec!["camera_jpeg".into()];
@@ -10193,7 +10221,6 @@ mod tests {
             params.model_artifact = Some("m.onnx".into());
             params.dataset_id = Some("ds-20".into());
             params.annotation_set_id = Some("as-30".into());
-            params.dataset_name = Some("restored".into());
             params.monitor = true;
             handle_restore_snapshot(&client, params).await.unwrap();
 
@@ -10209,8 +10236,8 @@ mod tests {
             assert_eq!(p["artifact"], "m.onnx");
             assert_eq!(p["dataset_id"], 0x20);
             assert_eq!(p["annotation_set_id"], 0x30);
-            assert_eq!(p["dataset_name"], "restored");
-            assert_eq!(p["agtg_pipeline"], true);
+            assert!(p.get("dataset_name").is_none());
+            assert!(p.get("agtg_pipeline").is_none());
         }
 
         #[tokio::test]
@@ -10239,8 +10266,14 @@ mod tests {
             let bad: [fn(&mut RestoreSnapshotParams); 4] = [
                 |p| p.snapshot_id = "bogus".into(),
                 |p| p.dataset_id = Some("bogus".into()),
-                |p| p.annotation_set_id = Some("bogus".into()),
-                |p| p.train_session_id = Some("bogus".into()),
+                |p| {
+                    p.dataset_id = Some("ds-1".into());
+                    p.annotation_set_id = Some("bogus".into());
+                },
+                |p| {
+                    p.train_session_id = Some("bogus".into());
+                    p.model_artifact = Some("m.onnx".into());
+                },
             ];
             for mutate in bad {
                 let mut params = restore_params();

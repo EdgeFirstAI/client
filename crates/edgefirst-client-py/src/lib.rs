@@ -121,6 +121,69 @@ fn invalid_as_value_error(err: edgefirst_client::Error) -> Error {
     }
 }
 
+/// Python arguments of `Client.restore_snapshot` and `Snapshot.restore`.
+struct RestoreArgs<'py> {
+    topics: Vec<String>,
+    preferred_topic: Option<String>,
+    fps: Option<u64>,
+    autolabel: Vec<String>,
+    model_session: Option<Bound<'py, PyAny>>,
+    model_artifact: Option<String>,
+    autodepth: bool,
+    dataset_id: Option<Bound<'py, PyAny>>,
+    annotation_set_id: Option<Bound<'py, PyAny>>,
+    dataset_name: Option<String>,
+    dataset_description: Option<String>,
+}
+
+/// Maps the Python restore arguments onto `SnapshotRestoreOptions`.
+fn restore_options(
+    args: RestoreArgs<'_>,
+) -> Result<edgefirst_client::SnapshotRestoreOptions, Error> {
+    use edgefirst_client::{RestoreAnnotations, RestoreDestination, SnapshotRestoreOptions};
+
+    let destination = match args.dataset_id {
+        Some(dataset_id) => RestoreDestination::ExistingDataset {
+            dataset_id: DatasetID::try_from(dataset_id)?.0,
+            annotation_set_id: args
+                .annotation_set_id
+                .map(AnnotationSetID::try_from)
+                .transpose()?
+                .map(|id| id.0),
+        },
+        None => RestoreDestination::NewDataset {
+            name: args.dataset_name,
+            description: args.dataset_description,
+        },
+    };
+    let annotations = match (args.model_session, args.model_artifact) {
+        (Some(session), Some(artifact)) => RestoreAnnotations::Model {
+            session: TrainingSessionID::try_from(session)?.0,
+            artifact,
+        },
+        (None, None) if args.autolabel.is_empty() => RestoreAnnotations::FromSnapshot,
+        (None, None) => RestoreAnnotations::Coco(args.autolabel),
+        _ => {
+            return Err(edgefirst_client::Error::InvalidParameters(
+                "model_session and model_artifact must be given together".to_owned(),
+            )
+            .into());
+        }
+    };
+    let mut options = SnapshotRestoreOptions::new()
+        .with_destination(destination)
+        .with_topics(args.topics)
+        .with_annotations(annotations)
+        .with_autodepth(args.autodepth);
+    if let Some(topic) = args.preferred_topic {
+        options = options.with_preferred_topic(topic);
+    }
+    if let Some(fps) = args.fps {
+        options = options.with_fps(fps);
+    }
+    Ok(options)
+}
+
 pyo3::create_exception!(
     edgefirst_client,
     ParameterValidationError,
@@ -5090,35 +5153,22 @@ impl Snapshot {
             )
         })?;
         let project_id: ProjectID = project_id.try_into()?;
-        let train_session_id = match train_session_id {
-            Some(v) => Some(TrainingSessionID::try_from(v)?.0),
-            None => None,
-        };
-        let dataset_id = match dataset_id {
-            Some(v) => Some(DatasetID::try_from(v)?.0),
-            None => None,
-        };
-        let annotation_set_id = match annotation_set_id {
-            Some(v) => Some(AnnotationSetID::try_from(v)?.0),
-            None => None,
-        };
+        let options = restore_options(RestoreArgs {
+            topics,
+            preferred_topic,
+            fps,
+            autolabel,
+            model_session: train_session_id,
+            model_artifact,
+            autodepth,
+            dataset_id,
+            annotation_set_id,
+            dataset_name,
+            dataset_description,
+        })?;
         Ok(SnapshotRestoreResult(
             client_ref
-                .restore_snapshot(
-                    project_id.0,
-                    self.inner.id(),
-                    &topics,
-                    preferred_topic.as_deref(),
-                    fps,
-                    &autolabel,
-                    train_session_id,
-                    model_artifact.as_deref(),
-                    autodepth,
-                    dataset_id,
-                    annotation_set_id,
-                    dataset_name.as_deref(),
-                    dataset_description.as_deref(),
-                )
+                .restore_snapshot(project_id.0, self.inner.id(), &options)
                 .await?,
         ))
     }
@@ -9105,35 +9155,22 @@ impl Client {
     ) -> Result<SnapshotRestoreResult, Error> {
         let project_id: ProjectID = project_id.try_into()?;
         let snapshot_id: SnapshotID = snapshot_id.try_into()?;
-        let train_session_id = match train_session_id {
-            Some(v) => Some(TrainingSessionID::try_from(v)?.0),
-            None => None,
-        };
-        let dataset_id = match dataset_id {
-            Some(v) => Some(DatasetID::try_from(v)?.0),
-            None => None,
-        };
-        let annotation_set_id = match annotation_set_id {
-            Some(v) => Some(AnnotationSetID::try_from(v)?.0),
-            None => None,
-        };
+        let options = restore_options(RestoreArgs {
+            topics,
+            preferred_topic,
+            fps,
+            autolabel,
+            model_session: train_session_id,
+            model_artifact,
+            autodepth,
+            dataset_id,
+            annotation_set_id,
+            dataset_name,
+            dataset_description,
+        })?;
         Ok(SnapshotRestoreResult(
             self.0
-                .restore_snapshot(
-                    project_id.0,
-                    snapshot_id.0,
-                    &topics,
-                    preferred_topic.as_deref(),
-                    fps,
-                    &autolabel,
-                    train_session_id,
-                    model_artifact.as_deref(),
-                    autodepth,
-                    dataset_id,
-                    annotation_set_id,
-                    dataset_name.as_deref(),
-                    dataset_description.as_deref(),
-                )
+                .restore_snapshot(project_id.0, snapshot_id.0, &options)
                 .await?,
         ))
     }
