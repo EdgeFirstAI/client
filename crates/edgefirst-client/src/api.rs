@@ -2358,8 +2358,8 @@ impl TaskInfo {
     }
 
     /// Task-level message reported by the server, if any.
-    pub fn message(&self) -> &Option<String> {
-        &self.message
+    pub fn message(&self) -> Option<&str> {
+        self.message.as_deref()
     }
 
     /// Error messages the task reported; empty when none.

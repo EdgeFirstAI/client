@@ -5478,7 +5478,7 @@ impl TaskInfo {
     /// Task-level message reported by the server, if any.
     #[getter]
     pub fn message(&self) -> Option<&str> {
-        self.0.message().as_deref()
+        self.0.message()
     }
 
     /// Error messages the task reported; empty when none.
