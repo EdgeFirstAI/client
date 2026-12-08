@@ -2,8 +2,8 @@
 title: EDGEFIRST-CLIENT
 section: 1
 header: EdgeFirst Client Manual
-footer: edgefirst-client 2.22.0
-date: 2026-11-24
+footer: edgefirst-client 2.23.0
+date: 2026-12-07
 ---
 
 # NAME

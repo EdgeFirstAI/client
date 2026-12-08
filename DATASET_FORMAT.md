@@ -914,7 +914,7 @@ Readers should handle any version they recognize. Unknown future versions should
 #### tracking_id
 
 **Type**: `String` (nullable), annotation-level
-**Description**: Track identifier for the annotation, as assigned by a source dataset or tracker. It is independent of `object_id`, which links the geometries of one object and tracks objects across frames. Source track identifiers that already populate `object_id`, such as the VisDrone `target_id`, stay in `object_id`.
+**Description**: Track identifier for the annotation, as assigned by a source dataset or tracker. It is independent of `object_id`, which links the geometries of one object and tracks objects across frames. Source track identifiers that already populate `object_id`, such as the VisDrone `target_id`, stay in `object_id`. Read and written by client v2.23.0 and later.
 
 **JSON representation**: top-level `"tracking_id": "<id>"` on each annotation, omitted when absent. An empty or non-string value reads as absent, and setting an empty string stores none.
 
@@ -2019,7 +2019,7 @@ This version adds two annotation-metadata columns and deprecates the one they re
 
 These optional columns were added without changing `schema_version`. Readers that do not know them ignore them.
 
-- **`tracking_id` column** (`String`, optional): track identifier carried on the JSON wire as a top-level `tracking_id` key on each annotation. Independent of `object_id`. See [tracking_id](#tracking_id).
+- **`tracking_id` column** (`String`, optional, client v2.23.0): track identifier carried on the JSON wire as a top-level `tracking_id` key on each annotation. Independent of `object_id`. See [tracking_id](#tracking_id).
 
 #### Clarifications to 2026.10
 
