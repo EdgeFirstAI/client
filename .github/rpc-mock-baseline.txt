@@ -19,7 +19,6 @@ annotation.bulk.del
 annset.add
 annset.del
 annset.get
-annset.list
 auth.login
 auth.refresh
 dataset.create
@@ -28,11 +27,9 @@ docker.update.status
 groups.list
 image.delete_from_dataset
 image.set_group_id
-label.add2
 label.del
 label.update
 snapshots.complete_multipart_upload
-snapshots.create
 snapshots.create_download_url
 snapshots.create_upload_url_multipart
 snapshots.delete
@@ -44,7 +41,6 @@ status.update
 task.list
 trainer.download.file
 trainer.get
-trainer.get_artifacts
 trainer.list2
 trainer.session.metrics
 trainer.upload.files
@@ -59,6 +55,5 @@ version.summary.recalculate
 version.tag.create
 version.tag.delete
 version.tag.get
-version.tag.list
 version.tag.restore
 
