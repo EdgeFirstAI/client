@@ -1705,9 +1705,12 @@ fn parse_polygon_value(value: &serde_json::Value) -> Vec<Vec<(f32, f32)>> {
 /// fields left out. Read from the `attributes` object that `samples.list`
 /// returns for each annotation.
 ///
-/// Deserialization accepts any value. A value that is not an object reads as
-/// empty, a `truncation` or `occlusion` that is not an integer in 0..=255
-/// reads as `None`, and other keys are ignored.
+/// Deserialization accepts any JSON value, at any nesting depth, except a
+/// number outside the `f64` range under `truncation` or `occlusion`, which
+/// fails the parse. A value that is not an object reads as empty, a
+/// `truncation` or `occlusion` that is not an integer in 0..=255 reads as
+/// `None`, and other keys are ignored. An annotation with no set fields has no
+/// `attributes` key when serialized.
 ///
 /// # Example
 ///
@@ -1761,12 +1764,6 @@ enum AnnotationAttributeKey {
 /// Reads an attributes object, mapping every other value to the default.
 struct AnnotationAttributesVisitor;
 
-impl AnnotationAttributesVisitor {
-    fn flag(value: &serde_json::Value) -> Option<u8> {
-        value.as_u64().and_then(|v| u8::try_from(v).ok())
-    }
-}
-
 impl<'de> serde::de::Visitor<'de> for AnnotationAttributesVisitor {
     type Value = AnnotationAttributes;
 
@@ -1782,10 +1779,10 @@ impl<'de> serde::de::Visitor<'de> for AnnotationAttributesVisitor {
         while let Some(key) = map.next_key()? {
             match key {
                 AnnotationAttributeKey::Truncation => {
-                    attributes.truncation = Self::flag(&map.next_value()?);
+                    attributes.truncation = map.next_value::<Flag>()?.0;
                 }
                 AnnotationAttributeKey::Occlusion => {
-                    attributes.occlusion = Self::flag(&map.next_value()?);
+                    attributes.occlusion = map.next_value::<Flag>()?.0;
                 }
                 AnnotationAttributeKey::Other => {
                     map.next_value::<serde::de::IgnoredAny>()?;
@@ -1851,14 +1848,179 @@ impl<'de> serde::de::Visitor<'de> for AnnotationAttributesVisitor {
     }
 }
 
+/// Reads an integer in 0..=255, mapping every other value to `None`.
+struct Flag(Option<u8>);
+
+impl<'de> Deserialize<'de> for Flag {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        deserializer.deserialize_any(FlagVisitor)
+    }
+}
+
+struct FlagVisitor;
+
+impl<'de> serde::de::Visitor<'de> for FlagVisitor {
+    type Value = Flag;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        formatter.write_str("any value")
+    }
+
+    fn visit_u64<E>(self, v: u64) -> Result<Flag, E> {
+        Ok(Flag(u8::try_from(v).ok()))
+    }
+
+    fn visit_i64<E>(self, v: i64) -> Result<Flag, E> {
+        Ok(Flag(u8::try_from(v).ok()))
+    }
+
+    fn visit_map<A>(self, mut map: A) -> Result<Flag, A::Error>
+    where
+        A: serde::de::MapAccess<'de>,
+    {
+        while map
+            .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+            .is_some()
+        {}
+        Ok(Flag(None))
+    }
+
+    fn visit_seq<A>(self, mut seq: A) -> Result<Flag, A::Error>
+    where
+        A: serde::de::SeqAccess<'de>,
+    {
+        while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+        Ok(Flag(None))
+    }
+
+    fn visit_some<D>(self, deserializer: D) -> Result<Flag, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        Flag::deserialize(deserializer)
+    }
+
+    fn visit_none<E>(self) -> Result<Flag, E> {
+        Ok(Flag(None))
+    }
+
+    fn visit_unit<E>(self) -> Result<Flag, E> {
+        Ok(Flag(None))
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<Flag, E> {
+        Ok(Flag(None))
+    }
+
+    fn visit_f64<E>(self, _: f64) -> Result<Flag, E> {
+        Ok(Flag(None))
+    }
+
+    fn visit_i128<E>(self, _: i128) -> Result<Flag, E> {
+        Ok(Flag(None))
+    }
+
+    fn visit_u128<E>(self, _: u128) -> Result<Flag, E> {
+        Ok(Flag(None))
+    }
+
+    fn visit_str<E>(self, _: &str) -> Result<Flag, E> {
+        Ok(Flag(None))
+    }
+
+    fn visit_bytes<E>(self, _: &[u8]) -> Result<Flag, E> {
+        Ok(Flag(None))
+    }
+}
+
 /// Reads a string, mapping every other value to `None`.
 fn deserialize_string_or_none<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    match serde_json::Value::deserialize(deserializer)? {
-        serde_json::Value::String(s) => Ok(Some(s)),
-        _ => Ok(None),
+    deserializer.deserialize_any(StringOrNoneVisitor)
+}
+
+struct StringOrNoneVisitor;
+
+impl<'de> serde::de::Visitor<'de> for StringOrNoneVisitor {
+    type Value = Option<String>;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        formatter.write_str("any value")
+    }
+
+    fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+        Ok(Some(v.to_owned()))
+    }
+
+    fn visit_string<E>(self, v: String) -> Result<Self::Value, E> {
+        Ok(Some(v))
+    }
+
+    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+    where
+        A: serde::de::MapAccess<'de>,
+    {
+        while map
+            .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+            .is_some()
+        {}
+        Ok(None)
+    }
+
+    fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+    where
+        A: serde::de::SeqAccess<'de>,
+    {
+        while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+        Ok(None)
+    }
+
+    fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        deserializer.deserialize_any(StringOrNoneVisitor)
+    }
+
+    fn visit_none<E>(self) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_unit<E>(self) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_i128<E>(self, _: i128) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_u128<E>(self, _: u128) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_bytes<E>(self, _: &[u8]) -> Result<Self::Value, E> {
+        Ok(None)
     }
 }
 
@@ -2134,8 +2296,9 @@ impl Annotation {
     /// Track identifier, read from and serialized as `tracking_id`.
     /// Independent of [`object_id`](Self::object_id).
     ///
-    /// `None` when unset, or when the key read is absent, null or an empty
-    /// string. `None` is left out on serialization.
+    /// `None` when unset, or when the key read is absent, null, an empty
+    /// string or not a string. A number outside the `f64` range under the key
+    /// fails the parse. `None` is left out on serialization.
     ///
     /// # Example
     ///
@@ -6503,6 +6666,67 @@ mod versioning_deser_tests {
             assert_eq!(second.len(), 1);
             assert_eq!(second[0].object_id().map(String::as_str), Some("o4"));
             assert_eq!(second[0].attributes(), None);
+        }
+
+        fn nested(depth: usize) -> String {
+            format!("{}1{}", "[".repeat(depth), "]".repeat(depth))
+        }
+
+        #[test]
+        fn deeply_nested_values_read_as_none_and_the_page_parses() {
+            for depth in [10, 100, 200, 5000] {
+                let deep = nested(depth);
+                let page = format!(
+                    r#"{{"samples": [{{"id": 1, "image_name": "a.jpg", "annotations": [
+                        {{"label_name": "car", "attributes": {{"truncation": {deep}, "occlusion": {deep}}},
+                          "tracking_id": {deep}, "box2d": {{"x": 0.1, "y": 0.1, "w": 0.2, "h": 0.2}}}},
+                        {{"label_name": "bus", "attributes": {{"truncation": 1, "occlusion": 2}},
+                          "tracking_id": "t1", "box2d": {{"x": 0.1, "y": 0.1, "w": 0.2, "h": 0.2}}}}
+                    ]}}], "continue_token": null}}"#
+                );
+                let result: crate::api::SamplesListResult = serde_json::from_str(&page)
+                    .unwrap_or_else(|e| panic!("depth {depth} failed: {e}"));
+                let anns = &result.samples[0].annotations;
+                assert_eq!(anns.len(), 2, "depth {depth}");
+                assert_eq!(anns[0].truncation(), None, "depth {depth}");
+                assert_eq!(anns[0].occlusion(), None, "depth {depth}");
+                assert_eq!(anns[0].tracking_id(), None, "depth {depth}");
+                assert!(anns[0].box2d().is_some(), "depth {depth}");
+                assert_eq!(anns[1].truncation(), Some(1), "depth {depth}");
+                assert_eq!(anns[1].tracking_id().map(String::as_str), Some("t1"));
+            }
+        }
+
+        #[test]
+        fn nested_objects_under_flag_keys_read_as_none() {
+            let ann: Annotation = serde_json::from_str(
+                r#"{"attributes": {"truncation": {"a": [1, {"b": null}]}, "occlusion": [[1], {"c": 2}]},
+                    "tracking_id": {"a": [1, {"b": null}]}}"#,
+            )
+            .unwrap();
+            assert_eq!(ann.truncation(), None);
+            assert_eq!(ann.occlusion(), None);
+            assert_eq!(ann.tracking_id(), None);
+        }
+
+        #[test]
+        fn number_outside_the_f64_range_fails_the_parse() {
+            for json in [
+                r#"{"attributes": {"truncation": 1e400}}"#,
+                r#"{"attributes": {"occlusion": 1e400}}"#,
+                r#"{"tracking_id": 1e400}"#,
+            ] {
+                assert!(serde_json::from_str::<Annotation>(json).is_err(), "{json}");
+            }
+        }
+
+        #[test]
+        fn number_outside_the_f64_range_is_ignored_under_other_keys() {
+            let ann: Annotation = serde_json::from_str(
+                r#"{"attributes": {"truncation": 1, "visibility": 1e400}, "other": 1e400}"#,
+            )
+            .unwrap();
+            assert_eq!(ann.truncation(), Some(1));
         }
 
         #[test]
