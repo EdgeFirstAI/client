@@ -280,11 +280,12 @@ jobs:
         if: always()
         run: |
           EXIT_CODE="${{ steps.tests.outputs.exit_code }}"
+          CREDENTIALS="${{ steps.credentials.outcome }}"
           PASSED="${{ steps.parse.outputs.passed }}"
           FAILED="${{ steps.parse.outputs.failed }}"
           IGNORED="${{ steps.parse.outputs.ignored }}"
           
-          if [ "$EXIT_CODE" = "0" ]; then
+          if [ "$EXIT_CODE" = "0" ] && [ "$CREDENTIALS" = "success" ]; then
             echo "# ✅ PASSED: Rust Client Library Tests" >> $GITHUB_STEP_SUMMARY
           else
             echo "# ❌ FAILED: Rust Client Library Tests" >> $GITHUB_STEP_SUMMARY
@@ -296,7 +297,11 @@ jobs:
           echo "| ❌ Failed | $FAILED |" >> $GITHUB_STEP_SUMMARY
           echo "| ⏭️ Ignored | $IGNORED |" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
-          echo "> �� Download \`rust-client-lib-results-${{ matrix.server }}\` for JUnit XML and detailed logs" >> $GITHUB_STEP_SUMMARY
+          if [ "$CREDENTIALS" = "success" ]; then
+            echo "> �� Download \`rust-client-lib-results-${{ matrix.server }}\` for JUnit XML and detailed logs" >> $GITHUB_STEP_SUMMARY
+          else
+            echo "> Test results were not uploaded: the credential check did not pass" >> $GITHUB_STEP_SUMMARY
+          fi
 
       - name: Fail job if tests failed
         if: always() && steps.tests.outputs.exit_code != '0'
@@ -453,11 +458,12 @@ jobs:
         if: always()
         run: |
           EXIT_CODE="${{ steps.tests.outputs.exit_code }}"
+          CREDENTIALS="${{ steps.credentials.outcome }}"
           PASSED="${{ steps.parse.outputs.passed }}"
           FAILED="${{ steps.parse.outputs.failed }}"
           IGNORED="${{ steps.parse.outputs.ignored }}"
           
-          if [ "$EXIT_CODE" = "0" ]; then
+          if [ "$EXIT_CODE" = "0" ] && [ "$CREDENTIALS" = "success" ]; then
             echo "# ✅ PASSED: Rust CLI Tests" >> $GITHUB_STEP_SUMMARY
           else
             echo "# ❌ FAILED: Rust CLI Tests" >> $GITHUB_STEP_SUMMARY
@@ -469,7 +475,11 @@ jobs:
           echo "| ❌ Failed | $FAILED |" >> $GITHUB_STEP_SUMMARY
           echo "| ⏭️ Ignored | $IGNORED |" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
-          echo "> �� Download \`rust-cli-results-${{ matrix.server }}\` for JUnit XML and detailed logs" >> $GITHUB_STEP_SUMMARY
+          if [ "$CREDENTIALS" = "success" ]; then
+            echo "> �� Download \`rust-cli-results-${{ matrix.server }}\` for JUnit XML and detailed logs" >> $GITHUB_STEP_SUMMARY
+          else
+            echo "> Test results were not uploaded: the credential check did not pass" >> $GITHUB_STEP_SUMMARY
+          fi
 
       - name: Fail job if tests failed
         if: always() && steps.tests.outputs.exit_code != '0'
@@ -616,11 +626,12 @@ jobs:
         if: always()
         run: |
           EXIT_CODE="${{ steps.tests.outputs.exit_code }}"
+          CREDENTIALS="${{ steps.credentials.outcome }}"
           PASSED="${{ steps.parse.outputs.passed }}"
           FAILED="${{ steps.parse.outputs.failed }}"
           IGNORED="${{ steps.parse.outputs.ignored }}"
           
-          if [ "$EXIT_CODE" = "0" ]; then
+          if [ "$EXIT_CODE" = "0" ] && [ "$CREDENTIALS" = "success" ]; then
             echo "# ✅ PASSED: Rust Doc Tests" >> $GITHUB_STEP_SUMMARY
           else
             echo "# ❌ FAILED: Rust Doc Tests" >> $GITHUB_STEP_SUMMARY
@@ -632,7 +643,11 @@ jobs:
           echo "| ❌ Failed | $FAILED |" >> $GITHUB_STEP_SUMMARY
           echo "| ⏭️ Ignored | $IGNORED |" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
-          echo "> 📥 Download \`rust-doc-results-${{ matrix.server }}\` for JUnit XML and detailed logs" >> $GITHUB_STEP_SUMMARY
+          if [ "$CREDENTIALS" = "success" ]; then
+            echo "> 📥 Download \`rust-doc-results-${{ matrix.server }}\` for JUnit XML and detailed logs" >> $GITHUB_STEP_SUMMARY
+          else
+            echo "> Test results were not uploaded: the credential check did not pass" >> $GITHUB_STEP_SUMMARY
+          fi
 
       - name: Fail job if tests failed
         if: always() && steps.tests.outputs.exit_code != '0'
@@ -813,11 +828,12 @@ jobs:
         if: always()
         run: |
           EXIT_CODE="${{ steps.tests.outputs.exit_code }}"
+          CREDENTIALS="${{ steps.credentials.outcome }}"
           PASSED="${{ steps.parse.outputs.passed }}"
           FAILED="${{ steps.parse.outputs.failed }}"
           IGNORED="${{ steps.parse.outputs.ignored }}"
           
-          if [ "$EXIT_CODE" = "0" ]; then
+          if [ "$EXIT_CODE" = "0" ] && [ "$CREDENTIALS" = "success" ]; then
             echo "# ✅ PASSED: Python Library Tests" >> $GITHUB_STEP_SUMMARY
           else
             echo "# ❌ FAILED: Python Library Tests" >> $GITHUB_STEP_SUMMARY
@@ -829,7 +845,11 @@ jobs:
           echo "| ❌ Failed | $FAILED |" >> $GITHUB_STEP_SUMMARY
           echo "| ⏭️ Skipped | $IGNORED |" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
-          echo "> 📥 Download \`python-lib-results-${{ matrix.server }}\` for JUnit XML and detailed logs" >> $GITHUB_STEP_SUMMARY
+          if [ "$CREDENTIALS" = "success" ]; then
+            echo "> 📥 Download \`python-lib-results-${{ matrix.server }}\` for JUnit XML and detailed logs" >> $GITHUB_STEP_SUMMARY
+          else
+            echo "> Test results were not uploaded: the credential check did not pass" >> $GITHUB_STEP_SUMMARY
+          fi
 
       - name: Fail job if tests failed
         if: always() && steps.tests.outputs.exit_code != '0'
