@@ -421,7 +421,7 @@ class TestStorageServerAuthentication(unittest.TestCase):
 
             # Verify token was persisted to file
             stored_token = storage.load()
-            self.assertEqual(stored_token, token1)
+            self.assertTrue(stored_token == token1, "stored token differs")
 
             # Create a NEW client with ONLY the stored token (no credentials)
             # This simulates a fresh application start with persisted token
@@ -430,7 +430,7 @@ class TestStorageServerAuthentication(unittest.TestCase):
 
             # Verify the new client can authenticate using the stored token
             token2 = client2.token()
-            self.assertEqual(token1, token2)
+            self.assertTrue(token1 == token2, "loaded token differs")
 
             # Verify we can make authenticated API calls
             org = client2.organization()
@@ -453,7 +453,7 @@ class TestStorageServerAuthentication(unittest.TestCase):
         token = client.token()
         self.assertIsNotNone(token)
         stored_token = storage.load()
-        self.assertEqual(stored_token, token)
+        self.assertTrue(stored_token == token, "stored token differs")
 
         # Verify we can make authenticated API calls
         org = client.organization()
@@ -498,7 +498,7 @@ class TestStorageServerAuthentication(unittest.TestCase):
         # Verify we can authenticate
         token = client.token()
         self.assertIsNotNone(token)
-        self.assertEqual(storage._token, token)
+        self.assertTrue(storage._token == token, "stored token differs")
 
     def test_logout_clears_storage(self):
         """Test that logout clears the stored token."""
@@ -550,7 +550,7 @@ class TestStorageServerAuthentication(unittest.TestCase):
         # Verify storage was updated with new token
         new_token = storage.load()
         self.assertIsNotNone(new_token)
-        self.assertNotEqual(original_token, new_token)
+        self.assertTrue(original_token != new_token, "renewal kept the same token")
 
 
 if __name__ == "__main__":

@@ -215,11 +215,19 @@ jobs:
             test-results/rust-client-lib-junit.xml \
             "${{ steps.tests.outputs.exit_code }}"
 
+      - name: Check test output for credentials
+        id: credentials
+        if: always()
+        run: python3 .github/scripts/check_output_credentials.py test-results test-logs
+        env:
+          STUDIO_PASSWORD: ${{ secrets.STUDIO_PASSWORD }}
+
       - name: Set result output
         id: set_result
         if: always()
         run: |
-          if [ "${{ steps.tests.outputs.exit_code }}" = "0" ]; then
+          if [ "${{ steps.tests.outputs.exit_code }}" = "0" ] &&
+             [ "${{ steps.credentials.outcome }}" = "success" ]; then
             echo "result=passed" >> $GITHUB_OUTPUT
           else
             echo "result=failed" >> $GITHUB_OUTPUT
@@ -259,7 +267,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload test results
-        if: always()
+        if: always() && steps.credentials.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rust-client-lib-results-${{ matrix.server }}
@@ -397,11 +405,19 @@ jobs:
             test-results/rust-cli-junit.xml \
             "${{ steps.tests.outputs.exit_code }}"
 
+      - name: Check test output for credentials
+        id: credentials
+        if: always()
+        run: python3 .github/scripts/check_output_credentials.py test-results test-logs
+        env:
+          STUDIO_PASSWORD: ${{ secrets.STUDIO_PASSWORD }}
+
       - name: Set result output
         id: set_result
         if: always()
         run: |
-          if [ "${{ steps.tests.outputs.exit_code }}" = "0" ]; then
+          if [ "${{ steps.tests.outputs.exit_code }}" = "0" ] &&
+             [ "${{ steps.credentials.outcome }}" = "success" ]; then
             echo "result=passed" >> $GITHUB_OUTPUT
           else
             echo "result=failed" >> $GITHUB_OUTPUT
@@ -424,7 +440,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload test results
-        if: always()
+        if: always() && steps.credentials.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rust-cli-results-${{ matrix.server }}
@@ -565,11 +581,19 @@ jobs:
           </testsuites>
           EOF
 
+      - name: Check test output for credentials
+        id: credentials
+        if: always()
+        run: python3 .github/scripts/check_output_credentials.py test-results test-logs
+        env:
+          STUDIO_PASSWORD: ${{ secrets.STUDIO_PASSWORD }}
+
       - name: Set result output
         id: set_result
         if: always()
         run: |
-          if [ "${{ steps.tests.outputs.exit_code }}" = "0" ]; then
+          if [ "${{ steps.tests.outputs.exit_code }}" = "0" ] &&
+             [ "${{ steps.credentials.outcome }}" = "success" ]; then
             echo "result=passed" >> $GITHUB_OUTPUT
           else
             echo "result=failed" >> $GITHUB_OUTPUT
@@ -579,7 +603,7 @@ jobs:
           echo "ignored=${{ steps.parse.outputs.ignored }}" >> $GITHUB_OUTPUT
 
       - name: Upload test results
-        if: always()
+        if: always() && steps.credentials.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rust-doc-results-${{ matrix.server }}
@@ -745,11 +769,19 @@ jobs:
           echo "ignored=${SKIPPED:-0}" >> $GITHUB_OUTPUT
           echo "total=${TOTAL:-0}" >> $GITHUB_OUTPUT
 
+      - name: Check test output for credentials
+        id: credentials
+        if: always()
+        run: python3 .github/scripts/check_output_credentials.py test-results test-logs
+        env:
+          STUDIO_PASSWORD: ${{ secrets.STUDIO_PASSWORD }}
+
       - name: Set result output
         id: set_result
         if: always()
         run: |
-          if [ "${{ steps.tests.outputs.exit_code }}" = "0" ]; then
+          if [ "${{ steps.tests.outputs.exit_code }}" = "0" ] &&
+             [ "${{ steps.credentials.outcome }}" = "success" ]; then
             echo "result=passed" >> $GITHUB_OUTPUT
           else
             echo "result=failed" >> $GITHUB_OUTPUT
@@ -768,7 +800,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload test results
-        if: always()
+        if: always() && steps.credentials.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: python-lib-results-${{ matrix.server }}
