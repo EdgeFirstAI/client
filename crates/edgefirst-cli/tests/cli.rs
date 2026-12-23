@@ -1269,9 +1269,6 @@ fn dataset_contents(
 #[test]
 fn test_version() -> Result<(), Box<dyn std::error::Error>> {
     println!("STUDIO_SERVER: {:?}", env::var("STUDIO_SERVER"));
-    println!("STUDIO_TOKEN: {:?}", env::var("STUDIO_TOKEN"));
-    println!("STUDIO_USERNAME: {:?}", env::var("STUDIO_USERNAME"));
-    println!("STUDIO_PASSWORD: {:?}", env::var("STUDIO_PASSWORD"));
 
     let mut cmd = edgefirst_cmd();
     cmd.arg("server-version");
@@ -1288,8 +1285,6 @@ fn test_token() -> Result<(), Box<dyn std::error::Error>> {
 
     let token = cmd.ok()?.stdout;
     assert!(!token.is_empty());
-
-    println!("Token: {}", String::from_utf8_lossy(&token));
 
     let token = String::from_utf8(token)?;
     let token_parts: Vec<&str> = token.split('.').collect();
@@ -1426,33 +1421,12 @@ fn test_auth_workflow() -> Result<(), Box<dyn std::error::Error>> {
         "Token should be a valid JWT with 3 parts"
     );
 
-    // Debug: Log all token parts for troubleshooting
-    println!("Token structure:");
-    println!("  Header ({}): {}", token_parts[0].len(), token_parts[0]);
-    println!("  Payload ({}): {}", token_parts[1].len(), token_parts[1]);
-    println!("  Signature ({}): {}", token_parts[2].len(), token_parts[2]);
-
     let decoded = base64::engine::general_purpose::STANDARD_NO_PAD
         .decode(token_parts[1])
-        .unwrap_or_else(|e| {
-            eprintln!(
-                "Failed to decode JWT payload: {:?}. Payload part: {}",
-                e, token_parts[1]
-            );
-            panic!("Token payload should be valid base64: {:?}", e)
-        });
+        .expect("Token payload should be valid base64");
 
-    // Debug: Log the decoded payload for troubleshooting
-    let decoded_str = String::from_utf8_lossy(&decoded);
-    println!("Decoded JWT payload ({}): {}", decoded.len(), decoded_str);
-
-    let payload: HashMap<String, serde_json::Value> = serde_json::from_slice(&decoded)
-        .unwrap_or_else(|_| {
-            panic!(
-                "Token payload should be valid JSON. Raw decoded: {}",
-                decoded_str
-            )
-        });
+    let payload: HashMap<String, serde_json::Value> =
+        serde_json::from_slice(&decoded).expect("Token payload should be valid JSON");
 
     let token_username = payload
         .get("username")
@@ -1496,8 +1470,8 @@ fn test_auth_workflow() -> Result<(), Box<dyn std::error::Error>> {
     let second_token = fs::read_to_string(&token_path)?;
     let second_modified = fs::metadata(&token_path)?.modified()?;
 
-    assert_ne!(
-        first_token, second_token,
+    assert!(
+        first_token != second_token,
         "Re-login should create a new token"
     );
     assert!(

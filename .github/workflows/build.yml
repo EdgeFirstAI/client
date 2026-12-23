@@ -271,7 +271,7 @@ jobs:
           set -euo pipefail
           shopt -s nullglob
           for a in *.tar.gz; do tar -xzf "$a"; done
-          for a in *.zip; do unzip -q "$a"; done
+          for a in *.zip; do python -m zipfile -e "$a" .; done
           ls -la
 
       # Set up maturin data directory with CLI binary as a script
@@ -403,7 +403,7 @@ jobs:
           echo "Verifying wheel contents for ${{ matrix.target }}..."
           WHEEL_FILE=$(ls target/wheels/*.whl)
           TEMP_DIR=$(mktemp -d)
-          unzip -q "$WHEEL_FILE" -d "$TEMP_DIR"
+          python -m zipfile -e "$WHEEL_FILE" "$TEMP_DIR"
 
           CLI_IN_WHEEL=$(find "$TEMP_DIR" -name "${{ matrix.cli_binary }}" | head -1)
           if [ -z "$CLI_IN_WHEEL" ]; then

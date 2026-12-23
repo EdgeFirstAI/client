@@ -29,7 +29,6 @@ class ClientTest(TestCase):
         client = get_client()
         token = client.token()
         self.assertNotEqual(token, "")
-        print(f"Token: {token}")
         print(f"Token Expiration: {client.token_expiration}")
         print(f"Username: {client.username}")
         print(f"Server: {client.url}")
@@ -40,7 +39,7 @@ class ClientTest(TestCase):
         client.renew_token()
         new_token = client.token()
         self.assertNotEqual(new_token, "")
-        self.assertNotEqual(token, new_token)
+        self.assertTrue(token != new_token, "renewal kept the same token")
         print(f"New Token Expiration: {client.token_expiration}")
 
     def test_organization(self):
